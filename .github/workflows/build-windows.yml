@@ -37,6 +37,7 @@ jobs:
             --collect-all vosk --collect-all sounddevice --collect-all customtkinter `
             --collect-all piper_tts --collect-all onnxruntime --collect-all pyautogui `
             --collect-all pystray --collect-all psutil --collect-all PIL `
+            --collect-all openai --collect-all httpx --collect-all pydantic --collect-all jiter --collect-all anyio `
             --hidden-import pyttsx3.drivers.sapi5 --hidden-import piper_tts `
             --hidden-import pystray._win32 assistant.py
       - name: Upload standalone EXE
