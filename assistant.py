@@ -187,6 +187,7 @@ class VoiceAssistantApp:
         self._is_exiting = False
         self.speaking = False
         self.ai_busy = False
+        self.ai_context = []
         self.openai_backoff_until = 0.0
 
         self.cfg = {
@@ -878,6 +879,7 @@ class VoiceAssistantApp:
                     "additionalProperties": False
                 }
             }
+            context_text = "\\n".join(f"Пользователь: {user_text}\\nКоманда: {command_text}" for user_text, command_text in self.ai_context[-5:])
             instructions = (
                 "Ты — модуль понимания русской речи для локального Windows-помощника JARVIS. "
                 "Преобразуй разговорную фразу, ошибки распознавания, вежливые обороты и свободный порядок слов "
@@ -889,7 +891,7 @@ class VoiceAssistantApp:
                 "'поставь таймер на N минут/секунд/часов', 'напомни через N минут/секунд/часов <текст>', "
                 "'игровой режим', 'рабочий режим', 'сверни все окна', 'переключи окно', 'сверни окно', "
                 "'разверни окно', 'закрой окно', 'сделай скриншот', 'громче', 'тише', 'пауза', "
-                "'следующий трек', 'предыдущий трек', 'выключи компьютер', 'перезагрузи компьютер', "
+                "'следующий трек', 'предыдущий трек', 'привет', 'помощь', 'что ты умеешь', 'отмени таймеры', 'отмени выключение', 'выключи компьютер', 'перезагрузи компьютер', "
                 "'спящий режим', 'заблокируй экран', 'отправь сообщение', 'отмени'. "
                 "Сохраняй дословно текст после 'напиши' и поисковый запрос. Не превращай 'напиши сообщение' "
                 "в отправку: только вставка текста, отправка отдельно подтверждается пользователем. "
@@ -902,7 +904,7 @@ class VoiceAssistantApp:
                 model=self.cfg.get("openai_model", "gpt-6.2-sol"),
                 reasoning={"effort": "low"},
                 instructions=instructions,
-                input=[{"role": "user", "content": "Преобразуй эту фразу в локальную команду JARVIS: " + phrase}],
+                input=[{"role": "user", "content": (("Недавний контекст:\\n" + context_text + "\\n") if context_text else "") + "Текущая фраза, которую нужно разобрать: " + phrase}],
                 tools=[tool],
                 tool_choice={"type": "function", "name": "normalize_command"},
                 parallel_tool_calls=False,
@@ -917,7 +919,10 @@ class VoiceAssistantApp:
                 clarification = result.get("clarification") or "Уточни, пожалуйста, что именно нужно сделать."
                 self.events.put(("ai_clarification", (phrase, clarification)))
             else:
-                self.events.put(("ai_command", (phrase, result["command"].strip())))
+                canonical = result["command"].strip()
+                self.ai_context.append((phrase, canonical))
+                self.ai_context = self.ai_context[-8:]
+                self.events.put(("ai_command", (phrase, canonical)))
         except Exception as exc:
             self.openai_backoff_until = time.time() + 45
             self.events.put(("ai_fallback", (phrase, str(exc))))
