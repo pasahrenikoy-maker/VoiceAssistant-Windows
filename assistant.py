@@ -1,103 +1,246 @@
-import os,json,queue,threading,subprocess,urllib.parse,webbrowser
+import os, sys, json, queue, threading, subprocess, urllib.parse, webbrowser, ctypes
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk,messagebox
+from tkinter import ttk, messagebox
 import sounddevice as sd
-from vosk import Model,KaldiRecognizer
+from vosk import Model, KaldiRecognizer
 import pyttsx3
-ROOT=Path(__file__).resolve().parent
-MODEL=ROOT/"models"/"vosk-model-small-ru-0.22"
-ALIASES={"блокнот":"notepad.exe","калькулятор":"calc.exe","проводник":"explorer.exe","диспетчер задач":"taskmgr.exe","хром":"chrome.exe","браузер":"msedge.exe","телеграм":"Telegram.exe","дискорд":"Discord.exe","стим":"steam.exe"}
-class Assistant:
- def __init__(self,r):
-  self.r=r;self.r.title("Голосовой помощник");self.r.geometry("820x590");self.r.configure(bg="#101522")
-  self.q=queue.Queue(40);self.active=False;self.tts=pyttsx3.init();self.voices=self.tts.getProperty("voices")
-  self.cfg={"wake":"компьютер","rate":180,"volume":.9,"voice":0}
-  try:self.cfg.update(json.loads((ROOT/"config.json").read_text(encoding="utf-8")))
-  except Exception:pass
-  self.model=Model(str(MODEL)) if MODEL.exists() else None
-  tk.Label(r,text="ГОЛОСОВОЙ ПОМОЩНИК",bg="#101522",fg="white",font=("Segoe UI",22,"bold")).pack(anchor="w",padx=24,pady=20)
-  self.status=tk.Label(r,text="Микрофон отключён",bg="#172235",fg="#ff7777",pady=12);self.status.pack(fill="x",padx=24)
-  tabs=ttk.Notebook(r);tabs.pack(fill="both",expand=True,padx=24,pady=12)
-  home=tk.Frame(tabs,bg="#101522");settings=tk.Frame(tabs,bg="#101522");tabs.add(home,text="Главная");tabs.add(settings,text="Настройки")
-  self.btn=ttk.Button(home,text="Начать слушать",command=self.toggle);self.btn.pack(anchor="w",padx=12,pady=12)
-  self.logbox=tk.Text(home,bg="#172235",fg="white",relief="flat");self.logbox.pack(fill="both",expand=True,padx=12,pady=10)
-  self.wake=tk.StringVar(value=self.cfg["wake"]);self.rate=tk.IntVar(value=self.cfg["rate"]);self.vol=tk.DoubleVar(value=self.cfg["volume"]);self.voice=tk.StringVar()
-  def add(label,w,n):
-   ttk.Label(settings,text=label).grid(row=n,column=0,padx=15,pady=12,sticky="w");w.grid(row=n,column=1,padx=12,pady=12,sticky="ew")
-  settings.columnconfigure(1,weight=1)
-  add("Фраза активации",ttk.Entry(settings,textvariable=self.wake),0)
-  add("Голос Windows",ttk.Combobox(settings,textvariable=self.voice,state="readonly",values=[v.name for v in self.voices]),1)
-  add("Скорость речи",tk.Scale(settings,from_=100,to=260,orient="horizontal",variable=self.rate,bg="#101522",fg="white",highlightthickness=0),2)
-  add("Громкость",tk.Scale(settings,from_=.1,to=1,resolution=.05,orient="horizontal",variable=self.vol,bg="#101522",fg="white",highlightthickness=0),3)
-  ttk.Button(settings,text="Сохранить настройки",command=self.save).grid(row=4,column=1,padx=12,pady=12,sticky="w")
-  if self.voices:self.voice.set(self.voices[min(int(self.cfg["voice"]),len(self.voices)-1)].name)
-  self.log("Готово. Скажите: компьютер, открой блокнот." if self.model else "Модель не найдена. Запустите download_model.bat.")
-  r.protocol("WM_DELETE_WINDOW",self.close)
- def log(self,s):
-  self.logbox.insert("end",s+"\n");self.logbox.see("end")
- def save(self):
-  self.cfg={"wake":self.wake.get().strip().lower() or "компьютер","rate":self.rate.get(),"volume":self.vol.get(),"voice":next((i for i,v in enumerate(self.voices) if v.name==self.voice.get()),0)}
-  (ROOT/"config.json").write_text(json.dumps(self.cfg,ensure_ascii=False,indent=2),encoding="utf-8");self.log("Настройки сохранены.")
- def say(self,s):
-  def go():
-   try:
-    self.tts.setProperty("rate",self.rate.get());self.tts.setProperty("volume",self.vol.get())
-    if self.voices:self.tts.setProperty("voice",self.voices[self.cfg["voice"]].id)
-    self.tts.say(s);self.tts.runAndWait()
-   except Exception as e:self.r.after(0,self.log,str(e))
-  threading.Thread(target=go,daemon=True).start()
- def toggle(self):
-  if self.active:self.active=False;self.status.config(text="Микрофон отключён",fg="#ff7777");self.btn.config(text="Начать слушать");return
-  if not self.model:messagebox.showwarning("Нет модели","Запустите download_model.bat");return
-  self.save();self.active=True;self.status.config(text="Микрофон активен",fg="#70e0a1");self.btn.config(text="Остановить")
-  threading.Thread(target=self.listen,daemon=True).start()
- def listen(self):
-  try:
-   d=sd.query_devices(kind="input");rate=int(d["default_samplerate"]);rec=KaldiRecognizer(self.model,rate)
-   def cb(data,frames,t,status):
-    try:self.q.put_nowait(bytes(data))
-    except queue.Full:pass
-   with sd.RawInputStream(samplerate=rate,blocksize=8000,dtype="int16",channels=1,callback=cb):
-    self.r.after(0,self.log,"Микрофон подключён.")
-    while self.active:
-     try:data=self.q.get(timeout=.5)
-     except queue.Empty:continue
-     if rec.AcceptWaveform(data):
-      heard=json.loads(rec.Result()).get("text","")
-      if heard:self.r.after(0,self.command,heard.lower())
-  except Exception as e:self.r.after(0,self.log,"Ошибка микрофона: "+str(e));self.r.after(0,self.stop)
- def stop(self):
-  self.active=False;self.status.config(text="Микрофон отключён",fg="#ff7777");self.btn.config(text="Начать слушать")
- def command(self,s):
-  self.log("Распознано: "+s);wake=self.wake.get().strip().lower()
-  if wake and not s.startswith(wake):return
-  c=s[len(wake):].strip() if wake else s
-  if not c:self.say("Да, я слушаю.");return
-  if c in ("привет","здравствуй","ты тут"):self.say("Привет! Чем помочь?");return
-  if "громче" in c:self.key(0xaf,5);self.say("Громкость увеличена.");return
-  if "тише" in c:self.key(0xae,5);self.say("Громкость уменьшена.");return
-  if any(x in c for x in ("выключи звук","включи звук","без звука")):self.key(0xad);return
-  if any(x in c for x in ("пауза","продолжи","останови музыку")):self.key(0xb3);return
-  if "следующий трек" in c:self.key(0xb0);return
-  if c.startswith(("загугли ","найди в интернете ","поиск ")):
-   q=c.split(" ",1)[1];webbrowser.open("https://google.com/search?q="+urllib.parse.quote(q));self.say("Ищу в интернете.");return
-  if c.startswith(("найди на ютубе ","ютуб ")):
-   q=c.split(" ",1)[1];webbrowser.open("https://youtube.com/results?search_query="+urllib.parse.quote(q));self.say("Ищу на YouTube.");return
-  if c=="отмени выключение":subprocess.run(["shutdown","/a"]);self.say("Отмена отправлена.");return
-  if c=="выключи компьютер":self.say("Выключаю компьютер через 10 секунд.");subprocess.Popen(["shutdown","/s","/t","10"]);return
-  for v in ("открой ","запусти ","включи "):
-   if c.startswith(v):
-    n=c[len(v):].strip()
-    try:os.startfile(ALIASES.get(n,n));self.say("Открываю "+n)
-    except Exception:self.say("Не удалось открыть "+n)
-    return
-  self.say("Команду не распознала.")
- @staticmethod
- def key(k,n=1):
-  import ctypes
-  for _ in range(n):ctypes.windll.user32.keybd_event(k,0,0,0);ctypes.windll.user32.keybd_event(k,0,2,0)
- def close(self):self.stop();self.tts.stop();self.r.destroy()
+
+APP_NAME = "Голосовой помощник"
+MODEL_REL = Path("models") / "vosk-model-small-ru-0.22"
+ALIASES = {
+    "блокнот":"notepad.exe", "калькулятор":"calc.exe", "проводник":"explorer.exe",
+    "диспетчер задач":"taskmgr.exe", "paint":"mspaint.exe", "командная строка":"cmd.exe",
+    "powershell":"powershell.exe", "панель управления":"control.exe",
+    "хром":"chrome.exe", "гугл хром":"chrome.exe", "браузер":"msedge.exe",
+    "телеграм":"Telegram.exe", "дискорд":"Discord.exe", "стим":"steam.exe"
+}
+BG="#0b1020"; PANEL="#131c30"; PANEL2="#1b2740"; ACCENT="#7c6cff"
+FG="#f4f6ff"; MUTED="#9aa7c2"; GREEN="#39d9a5"
+
+def resource_path(rel):
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    return base / rel
+
+def config_path():
+    root = Path(os.getenv("APPDATA", str(Path.home()))) / "VoiceAssistant"
+    root.mkdir(parents=True, exist_ok=True)
+    return root / "settings.json"
+
+class VoiceAssistant:
+    def __init__(self, root):
+        self.root=root
+        root.title(APP_NAME); root.geometry("940x680"); root.minsize(800,600); root.configure(bg=BG)
+        self.events=queue.Queue(); self.active=False; self.model=None; self.tts_lock=threading.Lock()
+        self.cfg={"assistant_name":"Алиса","wake":"алиса","rate":180,"volume":0.9,"voice":0}
+        try: self.cfg.update(json.loads(config_path().read_text(encoding="utf-8")))
+        except Exception: pass
+        self.name=tk.StringVar(value=self.cfg["assistant_name"])
+        self.wake=tk.StringVar(value=self.cfg.get("wake", self.cfg["assistant_name"].lower()))
+        self.rate=tk.IntVar(value=int(self.cfg["rate"]))
+        self.volume=tk.DoubleVar(value=float(self.cfg["volume"]))
+        self.voice_name=tk.StringVar()
+        self._build_style(); self._build_ui()
+        self.root.after(120,self._poll)
+        self.root.protocol("WM_DELETE_WINDOW",self.close)
+        self._set_status("Проверяю встроенную модель…", MUTED)
+        threading.Thread(target=self._load_model,daemon=True).start()
+
+    def _build_style(self):
+        s=ttk.Style(); s.theme_use("clam")
+        s.configure("TNotebook",background=BG,borderwidth=0)
+        s.configure("TNotebook.Tab",background=PANEL,foreground=MUTED,padding=(20,11),font=("Segoe UI",10,"bold"))
+        s.map("TNotebook.Tab",background=[("selected",PANEL2)],foreground=[("selected",FG)])
+        s.configure("TCombobox",fieldbackground=PANEL2,background=PANEL2,foreground=FG,arrowcolor=FG,padding=8)
+        s.configure("TButton",background=ACCENT,foreground="white",padding=(16,10),borderwidth=0,font=("Segoe UI",10,"bold"))
+        s.map("TButton",background=[("active","#9388ff"),("disabled","#42465d")])
+        s.configure("Horizontal.TScale",background=PANEL,troughcolor=PANEL2)
+
+    def _build_ui(self):
+        top=tk.Frame(self.root,bg=BG); top.pack(fill="x",padx=28,pady=(22,14))
+        tk.Label(top,text="◈",font=("Segoe UI",30),fg=ACCENT,bg=BG).pack(side="left",padx=(0,12))
+        title=tk.Frame(top,bg=BG); title.pack(side="left")
+        tk.Label(title,text=APP_NAME,font=("Segoe UI",21,"bold"),fg=FG,bg=BG).pack(anchor="w")
+        tk.Label(title,text="Управляйте компьютером голосом",font=("Segoe UI",10),fg=MUTED,bg=BG).pack(anchor="w",pady=(2,0))
+        self.status=tk.Label(self.root,text="●  Загрузка…",font=("Segoe UI",10,"bold"),fg=MUTED,bg=PANEL,padx=16,pady=12,anchor="w")
+        self.status.pack(fill="x",padx=28,pady=(0,14))
+        self.tabs=ttk.Notebook(self.root); self.tabs.pack(fill="both",expand=True,padx=28,pady=(0,20))
+        self.home=tk.Frame(self.tabs,bg=BG); self.settings=tk.Frame(self.tabs,bg=BG)
+        self.tabs.add(self.home,text="  Главная  "); self.tabs.add(self.settings,text="  Настройки  ")
+        hero=tk.Frame(self.home,bg=PANEL,padx=24,pady=24); hero.pack(fill="x",pady=14)
+        tk.Label(hero,text="Ваш голосовой помощник",font=("Segoe UI",16,"bold"),fg=FG,bg=PANEL).pack(anchor="w")
+        tk.Label(hero,text="Скажите имя ассистента, затем команду. Например: «Алиса, открой калькулятор».",
+                 font=("Segoe UI",10),fg=MUTED,bg=PANEL,wraplength=780,justify="left").pack(anchor="w",pady=(8,18))
+        self.listen_btn=ttk.Button(hero,text="▶   Начать слушать",command=self.toggle_listening)
+        self.listen_btn.pack(anchor="w")
+        tk.Label(self.home,text="ИСТОРИЯ КОМАНД",font=("Segoe UI",9,"bold"),fg=MUTED,bg=BG).pack(anchor="w",pady=(12,8))
+        self.logbox=tk.Text(self.home,bg=PANEL,fg=FG,insertbackground=FG,relief="flat",font=("Segoe UI",10),
+                            padx=16,pady=12,wrap="word",height=12)
+        self.logbox.pack(fill="both",expand=True)
+        self._log("Приложение готово к запуску. Модель речи встроена в EXE.")
+        self._build_settings()
+
+    def _build_settings(self):
+        card=tk.Frame(self.settings,bg=PANEL,padx=24,pady=20); card.pack(fill="both",expand=True,pady=14)
+        tk.Label(card,text="Персонализация",font=("Segoe UI",16,"bold"),fg=FG,bg=PANEL).grid(row=0,column=0,columnspan=2,sticky="w",pady=(0,18))
+        self._field_label(card,"Имя ассистента",1)
+        tk.Entry(card,textvariable=self.name,bg=PANEL2,fg=FG,insertbackground=FG,relief="flat",font=("Segoe UI",11)).grid(row=1,column=1,sticky="ew",ipady=9,padx=(18,0))
+        self._field_label(card,"Фраза активации",2)
+        tk.Entry(card,textvariable=self.wake,bg=PANEL2,fg=FG,insertbackground=FG,relief="flat",font=("Segoe UI",11)).grid(row=2,column=1,sticky="ew",ipady=9,padx=(18,0))
+        self._field_label(card,"Голос Windows",3)
+        self.voice_combo=ttk.Combobox(card,textvariable=self.voice_name,state="readonly")
+        self.voice_combo.grid(row=3,column=1,sticky="ew",padx=(18,0),ipady=4)
+        self._field_label(card,"Скорость речи",4)
+        tk.Scale(card,from_=100,to=260,orient="horizontal",variable=self.rate,bg=PANEL,fg=FG,troughcolor=PANEL2,
+                 highlightthickness=0,activebackground=ACCENT).grid(row=4,column=1,sticky="ew",padx=(18,0))
+        self._field_label(card,"Громкость речи",5)
+        tk.Scale(card,from_=0.1,to=1,resolution=0.05,orient="horizontal",variable=self.volume,bg=PANEL,fg=FG,
+                 troughcolor=PANEL2,highlightthickness=0,activebackground=ACCENT).grid(row=5,column=1,sticky="ew",padx=(18,0))
+        ttk.Button(card,text="Сохранить настройки",command=self.save_settings).grid(row=6,column=1,sticky="w",pady=(18,0))
+        card.columnconfigure(1,weight=1)
+        tk.Label(card,text="Изменения имени и фразы активации применяются сразу после сохранения.",
+                 bg=PANEL,fg=MUTED,font=("Segoe UI",9),wraplength=700).grid(row=7,column=0,columnspan=2,sticky="w",pady=(18,0))
+
+    def _field_label(self, parent, text, row):
+        tk.Label(parent,text=text,bg=PANEL,fg=MUTED,font=("Segoe UI",10)).grid(row=row,column=0,sticky="w",pady=11)
+
+    def _load_model(self):
+        try:
+            path=resource_path(MODEL_REL)
+            if not path.is_dir(): raise FileNotFoundError("Встроенная модель не найдена в EXE.")
+            self.model=Model(str(path))
+            self.events.put(("status",("Модель загружена · микрофон выключен",GREEN)))
+            self.events.put(("voices",None))
+        except Exception as e: self.events.put(("error","Не удалось загрузить модель речи: "+str(e)))
+
+    def _voices(self):
+        try:
+            engine=pyttsx3.init()
+            voices=engine.getProperty("voices") or []
+            names=[v.name for v in voices]
+            self.voice_data=[(v.id,v.name) for v in voices]
+            self.voice_combo["values"]=names
+            idx=min(max(0,int(self.cfg.get("voice",0))),max(0,len(names)-1))
+            if names: self.voice_name.set(names[idx])
+            engine.stop()
+        except Exception as e: self._log("Не удалось получить системные голоса: "+str(e))
+
+    def save_settings(self):
+        assistant_name=self.name.get().strip() or "Ассистент"
+        wake=self.wake.get().strip().lower() or assistant_name.lower()
+        self.name.set(assistant_name); self.wake.set(wake)
+        voice_idx=next((i for i,v in enumerate(getattr(self,"voice_data",[])) if v[1]==self.voice_name.get()),0)
+        self.cfg={"assistant_name":assistant_name,"wake":wake,"rate":self.rate.get(),
+                  "volume":self.volume.get(),"voice":voice_idx}
+        try:
+            config_path().write_text(json.dumps(self.cfg,ensure_ascii=False,indent=2),encoding="utf-8")
+            self._log("Настройки сохранены."); self._say("Хорошо, я запомнила настройки.")
+        except Exception as e: messagebox.showerror("Ошибка",str(e))
+
+    def _set_status(self,text,color):
+        self.status.config(text="●  "+text,fg=color)
+
+    def _log(self,text):
+        self.logbox.insert("end",text+"\n"); self.logbox.see("end")
+
+    def _poll(self):
+        try:
+            while True:
+                kind,data=self.events.get_nowait()
+                if kind=="status": self._set_status(*data)
+                elif kind=="voices": self._voices()
+                elif kind=="error": self._set_status("Ошибка загрузки модели", "#ff7777"); self._log(data); messagebox.showerror("Ошибка",data)
+                elif kind=="heard": self._handle_command(data)
+                elif kind=="log": self._log(data)
+        except queue.Empty: pass
+        self.root.after(120,self._poll)
+
+    def toggle_listening(self):
+        if self.active:
+            self.active=False; self._set_status("Микрофон выключен",MUTED); self.listen_btn.config(text="▶   Начать слушать"); return
+        if not self.model:
+            messagebox.showwarning("Подождите","Модель речи ещё загружается."); return
+        self.active=True; self._set_status("Слушаю вас…",GREEN); self.listen_btn.config(text="■   Остановить")
+        threading.Thread(target=self._listen,daemon=True).start()
+
+    def _listen(self):
+        try:
+            device=sd.query_devices(kind="input"); rate=int(device["default_samplerate"])
+            rec=KaldiRecognizer(self.model,rate)
+            def callback(indata,frames,time_info,status):
+                if self.active:
+                    try:self.events.put_nowait(("audio",bytes(indata)))
+                    except queue.Full:pass
+            with sd.RawInputStream(samplerate=rate,blocksize=8000,dtype="int16",channels=1,callback=callback):
+                self.events.put(("log","Микрофон подключён."))
+                while self.active:
+                    try: kind,data=self.events.get(timeout=.35)
+                    except queue.Empty: continue
+                    if kind=="audio" and rec.AcceptWaveform(data):
+                        phrase=json.loads(rec.Result()).get("text","").strip()
+                        if phrase:self.events.put(("heard",phrase))
+        except Exception as e:
+            self.events.put(("log","Ошибка микрофона: "+str(e)))
+            self.events.put(("status",("Микрофон недоступен", "#ff7777")))
+            self.active=False
+
+    def _say(self,text):
+        def worker():
+            with self.tts_lock:
+                try:
+                    engine=pyttsx3.init()
+                    engine.setProperty("rate",int(self.rate.get()))
+                    engine.setProperty("volume",float(self.volume.get()))
+                    voices=getattr(self,"voice_data",[])
+                    if voices:
+                        idx=next((i for i,v in enumerate(voices) if v[1]==self.voice_name.get()),int(self.cfg.get("voice",0)))
+                        engine.setProperty("voice",voices[min(idx,len(voices)-1)][0])
+                    engine.say(text); engine.runAndWait(); engine.stop()
+                except Exception as e:self.events.put(("log","Ошибка озвучивания: "+str(e)))
+        threading.Thread(target=worker,daemon=True).start()
+
+    def _handle_command(self, phrase):
+        self._log("Вы: "+phrase)
+        wake=self.wake.get().strip().lower()
+        if wake and not phrase.startswith(wake): return
+        command=phrase[len(wake):].strip(" ,") if wake else phrase
+        if not command:
+            self._say("Да, я слушаю."); return
+        if command in ("привет","здравствуй","ты тут"):
+            self._say("Привет! Чем помочь?"); return
+        if "громче" in command: self._media_key(0xAF,5); self._say("Громкость увеличена."); return
+        if "тише" in command: self._media_key(0xAE,5); self._say("Громкость уменьшена."); return
+        if any(x in command for x in ("выключи звук","без звука","включи звук")): self._media_key(0xAD); return
+        if any(x in command for x in ("пауза","продолжи","останови музыку")): self._media_key(0xB3); return
+        if "следующий трек" in command: self._media_key(0xB0); return
+        if "предыдущий трек" in command: self._media_key(0xB1); return
+        if command=="отмени выключение":
+            subprocess.run(["shutdown","/a"],creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0)); self._say("Отмена отправлена."); return
+        if command=="выключи компьютер":
+            self._say("Выключаю компьютер через десять секунд."); subprocess.Popen(["shutdown","/s","/t","10"],creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0)); return
+        for prefix in ("открой ","запусти ","включи "):
+            if command.startswith(prefix):
+                app=command[len(prefix):].strip()
+                try: os.startfile(ALIASES.get(app,app)); self._say("Открываю "+app)
+                except Exception:self._say("Не удалось открыть "+app)
+                return
+        for prefix in ("загугли ","найди в интернете ","поиск "):
+            if command.startswith(prefix):
+                query=command[len(prefix):]; webbrowser.open("https://www.google.com/search?q="+urllib.parse.quote(query)); self._say("Ищу в интернете."); return
+        for prefix in ("найди на ютубе ","ютуб "):
+            if command.startswith(prefix):
+                query=command[len(prefix):]; webbrowser.open("https://www.youtube.com/results?search_query="+urllib.parse.quote(query)); self._say("Ищу на YouTube."); return
+        self._say("Я пока не знаю такую команду. Попробуйте открыть программу или найти что-нибудь в интернете.")
+
+    @staticmethod
+    def _media_key(key,count=1):
+        for _ in range(count):
+            ctypes.windll.user32.keybd_event(key,0,0,0)
+            ctypes.windll.user32.keybd_event(key,0,2,0)
+
+    def close(self):
+        self.active=False; self.root.destroy()
+
 if __name__=="__main__":
- if os.name!="nt":raise SystemExit("Только Windows 10/11")
- root=tk.Tk();Assistant(root);root.mainloop()
+    if os.name!="nt": raise SystemExit("Приложение предназначено для Windows 10/11.")
+    root=tk.Tk(); app=VoiceAssistant(root); root.mainloop()
