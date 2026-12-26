@@ -125,6 +125,7 @@ class VoiceAssistantApp:
         self.page_buttons = {}
         self.pages = {}
         self.history_lines = []
+        self.history_items = []
         self.active_timers = []
         self.tray_icon = None
         self.tray_thread = None
@@ -282,11 +283,9 @@ class VoiceAssistantApp:
         activity = ctk.CTkFrame(page, fg_color=PANEL, corner_radius=20)
         activity.grid(row=1, column=1, sticky="nsew", padx=(9, 0))
         ctk.CTkLabel(activity, text="АКТИВНОСТЬ", font=ctk.CTkFont(size=11, weight="bold"), text_color=MUTED).pack(anchor="w", padx=20, pady=(18, 10))
-        self.history_box = ctk.CTkTextbox(activity, fg_color="#10192C", text_color=TEXT, corner_radius=12,
-                                          font=ctk.CTkFont(size=11), wrap="word")
+        self.history_box = ctk.CTkScrollableFrame(activity, fg_color="#10192C", corner_radius=12)
         self.history_box.pack(fill="both", expand=True, padx=16, pady=(0, 16))
-        self.history_box.insert("end", "Готов к работе. Включите микрофон или введите команду вручную.\n")
-        self.history_box.configure(state="disabled")
+        self._log("Готов к работе. Включите микрофон или введите команду вручную.")
 
         command_bar = ctk.CTkFrame(page, fg_color=PANEL, corner_radius=16)
         command_bar.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(16, 0))
@@ -998,3 +997,4 @@ class VoiceAssistantApp:
             self.root.iconify()
 
     def _on_minimize(self, _event=None):
+        try:
