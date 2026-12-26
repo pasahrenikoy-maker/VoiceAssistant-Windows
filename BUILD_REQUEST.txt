@@ -1,0 +1,1 @@
+Windows EXE build requested on 2026-12-26. This commit triggers the configured GitHub Actions workflow.
