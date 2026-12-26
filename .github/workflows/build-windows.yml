@@ -1,18 +1,25 @@
-name: Build Windows EXE
+name: Build JARVIS Windows EXE
 on:
   workflow_dispatch:
   push:
     branches: [main]
+permissions:
+  contents: read
+  actions: write
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: pip
       - name: Install dependencies
-        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
       - name: Download Russian speech model
         shell: pwsh
         run: |
@@ -20,14 +27,22 @@ jobs:
           Invoke-WebRequest https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip -OutFile model.zip
           Expand-Archive model.zip -DestinationPath models
           Remove-Item model.zip
+      - name: Compile Python sources
+        run: python -m compileall -q assistant.py
       - name: Build standalone single-file EXE
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --clean --onefile --windowed --name "Голосовой помощник" --add-data "models/vosk-model-small-ru-0.22;models/vosk-model-small-ru-0.22" --collect-all vosk --collect-all sounddevice --collect-all piper --collect-all pyautogui --hidden-import pyttsx3.drivers.sapi5 --hidden-import piper.voice --hidden-import piper.download_voices assistant.py
+          pyinstaller --noconfirm --clean --onefile --windowed --name "JARVIS" `
+            --add-data "models/vosk-model-small-ru-0.22;models/vosk-model-small-ru-0.22" `
+            --collect-all vosk --collect-all sounddevice --collect-all customtkinter `
+            --collect-all piper_tts --collect-all onnxruntime --collect-all pyautogui `
+            --collect-all pystray --collect-all psutil --collect-all PIL `
+            --hidden-import pyttsx3.drivers.sapi5 --hidden-import piper_tts `
+            --hidden-import pystray._win32 assistant.py
       - name: Upload standalone EXE
         uses: actions/upload-artifact@v4
         with:
-          name: Голосовой-помощник-EXE
-          path: dist/Голосовой помощник.exe
+          name: JARVIS-Windows-EXE
+          path: dist/JARVIS.exe
           if-no-files-found: error
           retention-days: 30
