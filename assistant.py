@@ -998,3 +998,349 @@ class VoiceAssistantApp:
 
     def _tray_exit(self, _icon=None, _item=None):
         self.events.put(("exit", None))
+
+    def minimize_to_tray(self):
+        if self.tray_icon:
+            self.root.withdraw()
+            self._log("JARVIS свёрнут в системный трей и продолжает работу в фоне.")
+        else:
+            self.root.iconify()
+
+    def _on_minimize(self, _event=None):
+        try:
+            if self.root.state() == "iconic" and self.tray_icon:
+                self.root.after(250, self.root.withdraw)
+        except Exception:
+            pass
+
+    def _animate_orb(self):
+        if not self.root.winfo_exists():
+            return
+        self._orb_phase = (self._orb_phase + 1) % 24
+        if hasattr(self, "orb"):
+            if self.pending_action:
+                color, border = "#493A26", "#FFBF69"
+            elif self.speaking:
+                color, border = "#16483F", GREEN
+            elif self.listening:
+                color = "#1C3A4B" if self._orb_phase % 2 else "#24556A"
+                border = CYAN
+            else:
+                color = "#202B4A" if self._orb_phase % 4 else "#27365A"
+                border = ACCENT
+            self.orb.configure(fg_color=color, border_color=border)
+            self.orb_label.configure(text="◉" if not self.listening else "◌", text_color=border)
+        self.root.after(180, self._animate_orb)
+
+    def _confirm_action(self, prompt, action):
+        if messagebox.askyesno("Подтверждение действия", prompt):
+            try:
+                action()
+                self._log("Подтверждённое действие выполнено.")
+            except Exception as exc:
+                self._log(f"Ошибка выполнения действия: {exc}")
+        else:
+            self._log("Действие отменено.")
+
+    def _open_chat(self, contact, service="telegram"):
+        contact = contact.strip().lstrip("@")
+        service = normalize(service)
+        if not contact:
+            return
+        try:
+            if service in ("ватсапе", "whatsapp"):
+                number = re.sub(r"\D", "", contact)
+                if not number:
+                    self._log("Для WhatsApp нужен номер с международным кодом страны.")
+                    return
+                webbrowser.open("https://wa.me/" + number)
+                self._log("Открыл чат WhatsApp. Текст можно вставить командой «напиши ...».")
+            elif service in ("дискорде", "discord"):
+                webbrowser.open("https://discord.com/app")
+                time.sleep(2)
+                pyautogui.hotkey("ctrl", "k")
+                time.sleep(0.3)
+                self._paste_text(contact)
+                pyautogui.press("enter")
+                self._log(f"Открыл поиск чатов Discord: {contact}")
+            elif service in ("вк", "вконтакте"):
+                webbrowser.open("https://vk.com/im")
+                self._log(f"Открыл сообщения ВКонтакте. Найдите контакт: {contact}")
+            elif re.fullmatch(r"[A-Za-z0-9_]{5,}", contact):
+                webbrowser.open("https://t.me/" + contact)
+                self._log(f"Открыл Telegram-чат @{contact}.")
+            else:
+                self._open_target("телеграм")
+                time.sleep(1.5)
+                pyautogui.hotkey("ctrl", "k")
+                time.sleep(0.3)
+                self._paste_text(contact)
+                pyautogui.press("enter")
+                self._log(f"Открыл поиск контакта Telegram: {contact}")
+        except Exception as exc:
+            self._log(f"Не удалось открыть чат: {exc}")
+
+    def _toggle_vpn(self, connect=True):
+        profile = self.vpn_profile_var.get().strip()
+        if not profile:
+            try:
+                os.startfile("ms-settings:network-vpn")
+                self._log("Открыл настройки VPN Windows. Укажите имя VPN-профиля в настройках помощника.")
+            except Exception as exc:
+                self._log(f"Не удалось открыть настройки VPN: {exc}")
+            return
+        try:
+            args = ["rasdial", profile] if connect else ["rasdial", profile, "/disconnect"]
+            result = subprocess.run(args, capture_output=True, text=True, timeout=30,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            details = (result.stdout or result.stderr or "").strip()
+            self._log(("Подключение VPN: " if connect else "Отключение VPN: ") + (details[:400] or f"код {result.returncode}"))
+            if result.returncode:
+                self._log("Проверьте имя профиля и сохранённые в Windows учётные данные VPN.")
+        except Exception as exc:
+            self._log(f"Ошибка управления VPN: {exc}")
+
+    def _open_target(self, target):
+        target = normalize(target)
+        if not target:
+            return
+        if target in SITE_ALIASES:
+            self._open_website(target)
+            return
+        if self._looks_like_url(target):
+            self._open_website(target)
+            return
+        if target in FOLDER_ALIASES:
+            self._open_folder(FOLDER_ALIASES[target])
+            return
+        app = APP_ALIASES.get(target, target)
+        try:
+            if app.startswith("ms-settings:") or app.startswith("shell:"):
+                os.startfile(app)
+                self._say("Сделал.")
+                return
+            if Path(app).exists():
+                os.startfile(str(Path(app)))
+                self._say("Сделал.")
+                return
+            if shutil.which(app):
+                subprocess.Popen([app])
+                self._say("Сделал.")
+                return
+            shortcut = self._find_start_menu_shortcut(target)
+            if shortcut:
+                os.startfile(str(shortcut))
+                self._say("Сделал.")
+                return
+            # Windows Search fallback supports apps that have a Start Menu registration.
+            pyautogui.hotkey("win", "s")
+            time.sleep(0.35)
+            self._paste_text(target)
+            pyautogui.press("enter")
+            self._log(f"Запрос на запуск «{target}» передан поиску Windows. Подтверждение открытия не получено.")
+        except Exception as exc:
+            self._log(f"Не удалось открыть {target}: {exc}")
+            self._log(f"Не получилось открыть {target}.")
+
+    def _open_website(self, target):
+        target = normalize(target)
+        if target in SITE_ALIASES:
+            url = SITE_ALIASES[target]
+        elif target.startswith(("http://", "https://")):
+            url = target
+        elif re.match(r"^[\w.-]+\.[a-zа-я]{2,}([/:?].*)?$", target, flags=re.I):
+            url = "https://" + target
+        else:
+            url = "https://www.google.com/search?q=" + urllib.parse.quote(target)
+        webbrowser.open(url)
+
+    @staticmethod
+    def _looks_like_url(target):
+        return target.startswith(("http://", "https://", "www.")) or bool(re.match(r"^[\w.-]+\.(com|ru|net|org|io|ai|nl|de|uk|рф)(/.*)?$", target, re.I))
+
+    def _find_start_menu_shortcut(self, app_name):
+        roots = [
+            Path(os.getenv("PROGRAMDATA", r"C:\ProgramData")) / "Microsoft/Windows/Start Menu/Programs",
+            Path(os.getenv("APPDATA", str(Path.home()))) / "Microsoft/Windows/Start Menu/Programs"
+        ]
+        shortcuts = []
+        for root in roots:
+            if root.exists():
+                shortcuts.extend(root.rglob("*.lnk"))
+        target = normalize(app_name)
+        exact = [p for p in shortcuts if normalize(p.stem) == target]
+        if exact:
+            return exact[0]
+        contains = [p for p in shortcuts if target in normalize(p.stem) or normalize(p.stem) in target]
+        if contains:
+            return contains[0]
+        names = [normalize(p.stem) for p in shortcuts]
+        match = difflib.get_close_matches(target, names, n=1, cutoff=0.78)
+        if match:
+            for path in shortcuts:
+                if normalize(path.stem) == match[0]:
+                    return path
+        return None
+
+    def _open_folder(self, path):
+        try:
+            path = Path(path)
+            path.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(path))
+        except Exception as exc:
+            self._log(f"Ошибка открытия папки: {exc}")
+
+    def _type_text(self, text):
+        if not text:
+            return
+        self._paste_text(text)
+        self._say("Текст введён.")
+
+    def _paste_text(self, text):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self.root.update()
+        pyautogui.hotkey("ctrl", "v")
+
+    def _press_keys(self, key_phrase):
+        parts = [p.strip() for p in re.split(r"\s+|\+", key_phrase) if p.strip()]
+        keys = []
+        for part in parts:
+            keys.append(KEY_ALIASES.get(part, part))
+        if not keys:
+            return
+        try:
+            pyautogui.hotkey(*keys) if len(keys) > 1 else pyautogui.press(keys[0])
+            self._log("Нажаты клавиши: " + " + ".join(keys))
+        except Exception as exc:
+            self._log(f"Не удалось нажать клавиши: {exc}")
+
+    def _take_screenshot(self):
+        try:
+            folder = Path(os.getenv("USERPROFILE", str(Path.home()))) / "Desktop"
+            folder.mkdir(parents=True, exist_ok=True)
+            filename = folder / time.strftime("JARVIS_%Y%m%d_%H%M%S.png")
+            pyautogui.screenshot().save(filename)
+            os.startfile(str(folder))
+            self._log(f"Скриншот сохранён: {filename}")
+            self._say("Скриншот сохранён на рабочий стол.")
+        except Exception as exc:
+            self._log(f"Ошибка создания скриншота: {exc}")
+
+    @staticmethod
+    def _media_key(key, count=1):
+        import ctypes
+        for _ in range(count):
+            ctypes.windll.user32.keybd_event(key, 0, 0, 0)
+            ctypes.windll.user32.keybd_event(key, 0, 2, 0)
+
+    # ---------------------------- helpers ---------------------------
+    def _set_status(self, text, color=None):
+        self.status_var.set(text)
+        self.status_pill.configure(text_color=color or MUTED)
+
+    def _log(self, text):
+        stamp = time.strftime("%H:%M:%S")
+        line = f"[{stamp}] {text}"
+        self.history_lines.append(line + "\n")
+        if hasattr(self, "history_box"):
+            is_user = str(text).startswith(("Распознано:", "Команда:"))
+            row = ctk.CTkFrame(self.history_box, fg_color="transparent")
+            row.pack(fill="x", padx=7, pady=4)
+            bubble_color = "#30305A" if is_user else "#1B2A43"
+            bubble = ctk.CTkFrame(row, fg_color=bubble_color, corner_radius=13)
+            bubble.pack(side="right" if is_user else "left", padx=(28, 4) if is_user else (4, 28))
+            ctk.CTkLabel(bubble, text="ВЫ" if is_user else "JARVIS", text_color=CYAN if is_user else GREEN,
+                         font=ctk.CTkFont(size=9, weight="bold")).pack(anchor="w", padx=11, pady=(7, 1))
+            ctk.CTkLabel(bubble, text=str(text), text_color=TEXT, justify="left", wraplength=350,
+                         font=ctk.CTkFont(size=11)).pack(anchor="w", padx=11, pady=(0, 4))
+            ctk.CTkLabel(bubble, text=stamp, text_color="#8190AA", font=ctk.CTkFont(size=8)).pack(anchor="e", padx=10, pady=(0, 6))
+            self.history_items.append(row)
+            if len(self.history_items) > 120:
+                old = self.history_items.pop(0)
+                old.destroy()
+            self.history_box._parent_canvas.yview_moveto(1.0)
+
+    def _poll_events(self):
+        try:
+            while True:
+                item = self.events.get_nowait()
+                kind, data = item
+                if kind == "status":
+                    color = GREEN if "готов" in data.lower() else MUTED
+                    self._set_status(data, color)
+                elif kind == "log":
+                    self._log(data)
+                elif kind == "error":
+                    self._set_status("Ошибка загрузки", RED)
+                    self._log(data)
+                    messagebox.showerror("Ошибка", data)
+                elif kind == "recognized":
+                    self._handle_command(data)
+                elif kind == "confirmation_timeout":
+                    if self.pending_action:
+                        self.pending_action = None
+                        self.confirmation_timer = None
+                        self._log("Голосовое подтверждение не получено за 20 секунд. Действие отменено.")
+                        self._speak_text("Время подтверждения истекло. Действие отменено.")
+                elif kind == "notification":
+                    self._log("Напоминание: " + data)
+                    try:
+                        import winsound
+                        winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+                    except Exception:
+                        pass
+                    self._speak_text(data)
+                elif kind == "restore":
+                    self.root.deiconify(); self.root.state("normal"); self.root.lift()
+                elif kind == "exit":
+                    self._is_exiting = True
+                    self.close()
+                elif kind == "windows_voices":
+                    self.windows_voices = data
+                    self.windows_voice_map = {name: voice_id for voice_id, name in data}
+                    options = self._voice_options()
+                    self.voice_option.configure(values=options)
+                    if self.voice_var.get() not in options:
+                        self.voice_var.set("Windows (по умолчанию)")
+                elif kind == "jarvis_voice_ready":
+                    self._refresh_voice_files()
+                    preferred = "Piper: ru_RU-dmitri-medium"
+                    if preferred in self._voice_options():
+                        self.voice_var.set(preferred)
+                        self.cfg["voice_mode"] = preferred
+                        self.cfg["piper_voice"] = "ru_RU-dmitri-medium"
+                        self.save_settings(silent=True)
+                    self._log("Русский голос JARVIS установлен и выбран по умолчанию.")
+                elif kind == "listen_stopped":
+                    self.listen_button.configure(text="▶   Начать слушать", fg_color=ACCENT)
+        except queue.Empty:
+            pass
+        self.root.after(120, self._poll_events)
+
+    def close(self):
+        self._is_exiting = True
+        self.listening = False
+        for timer in self.active_timers:
+            try:
+                timer.cancel()
+            except Exception:
+                pass
+        if self.confirmation_timer:
+            self.confirmation_timer.cancel()
+            self.confirmation_timer = None
+        if self.tray_icon:
+            try:
+                self.tray_icon.stop()
+            except Exception:
+                pass
+        self.root.destroy()
+
+    def run(self):
+        self.root.mainloop()
+
+
+if __name__ == "__main__":
+    if os.name != "nt":
+        raise SystemExit("Приложение предназначено для Windows 10/11.")
+    VoiceAssistantApp().run()
