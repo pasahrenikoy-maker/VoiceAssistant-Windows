@@ -23,7 +23,7 @@ jobs:
       - name: Build standalone single-file EXE
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --clean --onefile --windowed --name "Голосовой помощник" --add-data "models/vosk-model-small-ru-0.22;models/vosk-model-small-ru-0.22" --collect-all vosk --collect-all sounddevice --hidden-import pyttsx3.drivers.sapi5 assistant.py
+          pyinstaller --noconfirm --clean --onefile --windowed --name "Голосовой помощник" --add-data "models/vosk-model-small-ru-0.22;models/vosk-model-small-ru-0.22" --collect-all vosk --collect-all sounddevice --collect-all piper --collect-all pyautogui --hidden-import pyttsx3.drivers.sapi5 --hidden-import piper.voice --hidden-import piper.download_voices assistant.py
       - name: Upload standalone EXE
         uses: actions/upload-artifact@v4
         with:
