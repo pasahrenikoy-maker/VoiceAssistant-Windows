@@ -1,0 +1,32 @@
+name: Build Windows EXE
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - name: Download speech model
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force models | Out-Null
+          Invoke-WebRequest https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip -OutFile model.zip
+          Expand-Archive model.zip -DestinationPath models
+      - name: Build
+        run: pyinstaller --noconfirm --clean --windowed --name "Голосовой помощник" --collect-all vosk --collect-all sounddevice assistant.py
+      - name: Package
+        shell: pwsh
+        run: |
+          Copy-Item models dist/"Голосовой помощник"/models -Recurse
+          Compress-Archive -Path dist/"Голосовой помощник" -DestinationPath "Голосовой-помощник-Windows.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Голосовой-помощник-Windows
+          path: Голосовой-помощник-Windows.zip
+          retention-days: 30
