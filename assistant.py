@@ -121,6 +121,7 @@ class VoiceAssistantApp:
         self.piper_lock = threading.Lock()
         self.tts_lock = threading.Lock()
         self.pending_action = None
+        self.confirmation_timer = None
         self.windows_voices = []
         self.page_buttons = {}
         self.pages = {}
@@ -734,10 +735,14 @@ class VoiceAssistantApp:
             if command in ("да", "подтверждаю", "выполняй", "согласен", "подтвердить"):
                 action = self.pending_action
                 self.pending_action = None
+                if self.confirmation_timer:
+                    self.confirmation_timer.cancel(); self.confirmation_timer = None
                 action()
             elif command in ("нет", "отмена", "не надо", "отмени"):
                 self.pending_action = None
-                self._say("Отменено.")
+                if self.confirmation_timer:
+                    self.confirmation_timer.cancel(); self.confirmation_timer = None
+                self._speak_text("Действие отменено.")
             else:
                 self._say("Сначала подтвердите или отмените предыдущее действие.")
             return
@@ -899,7 +904,12 @@ class VoiceAssistantApp:
 
     def _request_voice_confirmation(self, prompt, action):
         self.pending_action = action
-        self._log("Ожидается голосовое подтверждение системного действия.")
+        if self.confirmation_timer:
+            self.confirmation_timer.cancel()
+        self.confirmation_timer = threading.Timer(20, lambda: self.events.put(("confirmation_timeout", None)))
+        self.confirmation_timer.daemon = True
+        self.confirmation_timer.start()
+        self._log("Ожидается голосовое подтверждение системного действия (20 секунд).")
         self._speak_text(prompt)
 
     def _report_system_status(self):
@@ -988,13 +998,3 @@ class VoiceAssistantApp:
 
     def _tray_exit(self, _icon=None, _item=None):
         self.events.put(("exit", None))
-
-    def minimize_to_tray(self):
-        if self.tray_icon:
-            self.root.withdraw()
-            self._log("JARVIS свёрнут в системный трей и продолжает работу в фоне.")
-        else:
-            self.root.iconify()
-
-    def _on_minimize(self, _event=None):
-        try:
