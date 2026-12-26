@@ -100,7 +100,7 @@ class VoiceAssistant:
         ttk.Button(mic_row,text="↻ Обновить",command=self.refresh_microphones).pack(side="left",padx=(8,0))
         self._field_label(card,"Скорость речи",6)
         tk.Scale(card,from_=100,to=260,orient="horizontal",variable=self.rate,bg=PANEL,fg=FG,troughcolor=PANEL2,
-                 highlightthickness=0,activebackground=ACCENT).grid(row=4,column=1,sticky="ew",padx=(18,0))
+                 highlightthickness=0,activebackground=ACCENT).grid(row=6,column=1,sticky="ew",padx=(18,0))
         self._field_label(card,"Громкость речи",7)
         tk.Scale(card,from_=0.1,to=1,resolution=0.05,orient="horizontal",variable=self.volume,bg=PANEL,fg=FG,
                  troughcolor=PANEL2,highlightthickness=0,activebackground=ACCENT).grid(row=7,column=1,sticky="ew",padx=(18,0))
