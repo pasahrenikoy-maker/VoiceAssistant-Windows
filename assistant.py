@@ -188,6 +188,7 @@ class VoiceAssistantApp:
         self.speaking = False
         self.ai_busy = False
         self.ai_context = []
+        self.ai_pending_phrases = []
         self.openai_backoff_until = 0.0
 
         self.cfg = {
@@ -853,7 +854,8 @@ class VoiceAssistantApp:
             self._handle_command(phrase)
             return
         if self.ai_busy:
-            self.events.put(("log", "Предыдущая команда ещё обрабатывается."))
+            self.ai_pending_phrases.append(phrase)
+            self.events.put(("log", "Команда добавлена в очередь обработки GPT."))
             return
         self.ai_busy = True
         self._set_status("GPT понимает команду…", CYAN)
@@ -888,7 +890,7 @@ class VoiceAssistantApp:
                 "Используй только такие формы: 'открой <программа/сайт>', 'запусти <программа/игра>', "
                 "'найди в интернете <запрос>', 'найди на ютубе <запрос>', 'напиши <точный диктуемый текст>', "
                 "'открой чат с <имя> в Telegram', 'включи VPN', 'выключи VPN', 'статус системы', "
-                "'поставь таймер на N минут/секунд/часов', 'напомни через N минут/секунд/часов <текст>', "
+                "'поставь таймер на N минут/секунд/часов', 'напомни через N минут/секунд/часов <текст>', 'напомни через полчаса <текст>', "
                 "'игровой режим', 'рабочий режим', 'сверни все окна', 'переключи окно', 'сверни окно', "
                 "'разверни окно', 'закрой окно', 'сделай скриншот', 'громче', 'тише', 'пауза', "
                 "'следующий трек', 'предыдущий трек', 'привет', 'помощь', 'что ты умеешь', 'отмени таймеры', 'отмени выключение', 'выключи компьютер', 'перезагрузи компьютер', "
@@ -928,6 +930,9 @@ class VoiceAssistantApp:
             self.events.put(("ai_fallback", (phrase, str(exc))))
         finally:
             self.ai_busy = False
+            if self.ai_pending_phrases:
+                next_phrase = self.ai_pending_phrases.pop(0)
+                self.events.put(("recognized", next_phrase))
 
     def _transcribe_audio_cloud(self, pcm_audio):
         key = self._get_openai_api_key()
