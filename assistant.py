@@ -1,4 +1,4 @@
-import os, sys, json, queue, threading, subprocess, urllib.parse, webbrowser, ctypes, shutil, re, time, io, wave
+import os, sys, json, queue, threading, subprocess, urllib.parse, webbrowser, ctypes, shutil, re, time, io, wave, audioop
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
@@ -38,11 +38,11 @@ class VoiceAssistant:
         self.root=root; root.title(APP_NAME); root.geometry("1120x760"); root.minsize(900,650); root.configure(bg=BG)
         self.events=queue.Queue(); self.audio_queue=queue.Queue(maxsize=80); self.active=False; self.model=None
         self.tts_lock=threading.Lock(); self.voice_data=[]; self.input_devices=[]; self.piper_voice=None
-        self.cfg={"assistant_name":"Алиса","wake":"алиса","rate":180,"volume":0.9,"voice":"Windows: default","microphone":"По умолчанию"}
+        self.cfg={"assistant_name":"JARVIS","wake":"джарвис","rate":180,"volume":0.9,"voice":"Windows: default","microphone":"По умолчанию","mic_gain":1.6}
         try:self.cfg.update(json.loads(config_path().read_text(encoding="utf-8")))
         except Exception:pass
-        self.name=tk.StringVar(value=self.cfg["assistant_name"]); self.wake=tk.StringVar(value=self.cfg.get("wake","алиса"))
-        self.rate=tk.IntVar(value=int(self.cfg.get("rate",180))); self.volume=tk.DoubleVar(value=float(self.cfg.get("volume",.9)))
+        self.name=tk.StringVar(value=self.cfg["assistant_name"]); self.wake=tk.StringVar(value=self.cfg.get("wake","джарвис"))
+        self.rate=tk.IntVar(value=int(self.cfg.get("rate",180))); self.volume=tk.DoubleVar(value=float(self.cfg.get("volume",.9))); self.mic_gain=tk.DoubleVar(value=float(self.cfg.get("mic_gain",1.6)))
         self.voice_name=tk.StringVar(value=self.cfg.get("voice","")); self.mic_name=tk.StringVar(value=self.cfg.get("microphone","По умолчанию"))
         self._style(); self._build_ui(); self.root.after(120,self._poll); self.root.protocol("WM_DELETE_WINDOW",self.close)
         self._set_status("Загрузка речевой модели",MUTED)
@@ -164,7 +164,9 @@ class VoiceAssistant:
         tk.Scale(card,from_=100,to=260,orient="horizontal",variable=self.rate,bg=PANEL,fg=FG,troughcolor=PANEL2,highlightthickness=0,activebackground=ACCENT).grid(row=4,column=1,sticky="ew",padx=(16,0))
         self._label(card,"Громкость речи",5)
         tk.Scale(card,from_=0.1,to=1,resolution=.05,orient="horizontal",variable=self.volume,bg=PANEL,fg=FG,troughcolor=PANEL2,highlightthickness=0,activebackground=ACCENT).grid(row=5,column=1,sticky="ew",padx=(16,0))
-        self._button(card,"Сохранить настройки",self.save_settings).grid(row=6,column=1,sticky="w",pady=(18,0))
+        self._label(card,"Усиление микрофона",6)
+        tk.Scale(card,from_=1.0,to=3.0,resolution=.1,orient="horizontal",variable=self.mic_gain,bg=PANEL,fg=FG,troughcolor=PANEL2,highlightthickness=0,activebackground=ACCENT).grid(row=6,column=1,sticky="ew",padx=(16,0))
+        self._button(card,"Сохранить настройки",self.save_settings).grid(row=7,column=1,sticky="w",pady=(18,0))
         card.columnconfigure(1,weight=1)
     def _label(self,p,t,r):tk.Label(p,text=t,bg=PANEL,fg=MUTED,font=("Segoe UI",10)).grid(row=r,column=0,sticky="w",pady=9)
     def _entry(self,p,v,r):tk.Entry(p,textvariable=v,bg=PANEL2,fg=FG,insertbackground=FG,relief="flat",font=("Segoe UI",11),bd=0).grid(row=r,column=1,sticky="ew",ipady=9,padx=(16,0),pady=6)
@@ -228,7 +230,7 @@ class VoiceAssistant:
 
     def save_settings(self,speak=True):
         self.cfg.update({"assistant_name":self.name.get().strip() or "Помощник","wake":self.wake.get().strip().lower(),
-                         "rate":self.rate.get(),"volume":self.volume.get(),"voice":self.voice_name.get(),"microphone":self.mic_name.get()})
+                         "rate":self.rate.get(),"volume":self.volume.get(),"voice":self.voice_name.get(),"microphone":self.mic_name.get(),"mic_gain":float(self.mic_gain.get())})
         self.name.set(self.cfg["assistant_name"])
         try:config_path().write_text(json.dumps(self.cfg,ensure_ascii=False,indent=2),encoding="utf-8"); self._log("Настройки сохранены.")
         except Exception as e:messagebox.showerror("Ошибка",str(e))
@@ -261,16 +263,31 @@ class VoiceAssistant:
         try:
             choice=self.mic_name.get(); idx=next((i for i,n in self.input_devices if n==choice),None) if choice!="По умолчанию" else None
             dev=sd.query_devices(idx,"input") if idx is not None else sd.query_devices(kind="input")
-            rate=int(dev["default_samplerate"]); rec=KaldiRecognizer(self.model,rate)
+            input_rate=int(dev["default_samplerate"]); target_rate=16000
+            rec=KaldiRecognizer(self.model,target_rate)
+            try:
+                rec.SetWords(True)
+                rec.SetPartialWords(True)
+                rec.SetEndpointerMode(2)
+            except Exception:pass
+            gain=max(1.0,min(3.0,float(self.mic_gain.get())))
+            resample_state=None
             def callback(data,frames,ti,status):
                 if self.active:
                     try:self.audio_queue.put_nowait(bytes(data))
-                    except queue.Full:pass
-            with sd.RawInputStream(device=idx,samplerate=rate,blocksize=4000,dtype="int16",channels=1,callback=callback):
-                self.events.put(("log","Микрофон подключён — говорите."))
+                    except queue.Full:
+                        try:self.audio_queue.get_nowait()
+                        except queue.Empty:pass
+                        try:self.audio_queue.put_nowait(bytes(data))
+                        except queue.Full:pass
+            with sd.RawInputStream(device=idx,samplerate=input_rate,blocksize=4096,dtype="int16",channels=1,callback=callback):
+                self.events.put(("log",f"Микрофон подключён: {input_rate} Гц → 16000 Гц, усиление {gain:.1f}×. Говорите."))
                 while self.active:
                     try:data=self.audio_queue.get(timeout=.25)
                     except queue.Empty:continue
+                    if input_rate!=target_rate:
+                        data,resample_state=audioop.ratecv(data,2,1,input_rate,target_rate,resample_state)
+                    if gain>1.01:data=audioop.mul(data,2,gain)
                     if rec.AcceptWaveform(data):
                         phrase=json.loads(rec.Result()).get("text","").strip()
                         if phrase:self.events.put(("heard",phrase))
@@ -278,6 +295,10 @@ class VoiceAssistant:
             self.events.put(("log","Ошибка микрофона: "+str(e)));self.events.put(("status",("Проверьте микрофон","#ff7070")));self.active=False
 
     def _say(self,text):
+        # The assistant only speaks the short acknowledgement after a successful app launch.
+        # The dedicated preview button remains available for testing the selected voice.
+        if text.strip().lower() not in ("сделал", "сделал.", "здравствуйте! это выбранный голос вашего помощника."):
+            return
         def work():
             with self.tts_lock:
                 try:
@@ -287,13 +308,13 @@ class VoiceAssistant:
                         from piper import PiperVoice
                         if not self.piper_voice or getattr(self,"piper_path",None)!=selected[1]:
                             self.piper_voice=PiperVoice.load(selected[1]); self.piper_path=selected[1]
-                        buff=io.BytesIO(); self.piper_voice.synthesize_wav(text,buff)
+                        buff=io.BytesIO(); self.piper_voice.synthesize_wav("Сделал." if text.strip().lower() in ("сделал","сделал.") else text,buff)
                         import winsound
                         winsound.PlaySound(buff.getvalue(),winsound.SND_MEMORY)
                     else:
                         eng=pyttsx3.init(); eng.setProperty("rate",int(self.rate.get())); eng.setProperty("volume",float(self.volume.get()))
                         if selected:eng.setProperty("voice",selected[1])
-                        eng.say(text);eng.runAndWait();eng.stop()
+                        eng.say("Сделал." if text.strip().lower() in ("сделал","сделал.") else text);eng.runAndWait();eng.stop()
                 except Exception as e:self.events.put(("log","Ошибка голоса: "+str(e)))
         threading.Thread(target=work,daemon=True).start()
 
@@ -303,7 +324,7 @@ class VoiceAssistant:
         elif re.match(r"^https?://",target,re.I):url=target
         elif "." in target and " " not in target:url="https://"+target
         else:url="https://www.google.com/search?q="+urllib.parse.quote(target)
-        webbrowser.open(url);self._say("Открываю сайт.")
+        webbrowser.open(url)
 
     def _launch(self,name):
         key=name.strip().lower()
@@ -324,16 +345,17 @@ class VoiceAssistant:
                     if found:break
                 if found:os.startfile(found)
                 else:return False
-            self._say("Запускаю "+name);return True
+            self._say("Сделал.");return True
         except Exception:return False
 
     def _handle_command(self,phrase):
         self._log("Распознано: "+phrase)
         cmd=phrase.lower().strip(" .,!?;:")
+        cmd=cmd.replace("телеграмм","телеграм").replace("ватсап","whatsapp").replace("джарвиса","джарвис").replace("джарвису","джарвис")
         wake=self.wake.get().strip().lower()
         if wake and cmd.startswith(wake):cmd=cmd[len(wake):].strip(" ,.!?;:")
-        if not cmd:self._say("Да, слушаю.");return
-        if cmd in ("привет","здравствуй","ты тут"):self._say("Здравствуйте! Чем помочь?");return
+        if not cmd:return
+        if cmd in ("привет","здравствуй","ты тут"):self._log("Команда активации распознана.");return
         for prefix in ("открой сайт ","перейди на сайт ","открой ","перейди на ","зайди на "):
             if cmd.startswith(prefix):
                 target=cmd[len(prefix):].strip()
