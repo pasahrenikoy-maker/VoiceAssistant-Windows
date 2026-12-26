@@ -32,14 +32,14 @@ class VoiceAssistant:
         self.root=root
         root.title(APP_NAME); root.geometry("940x680"); root.minsize(800,600); root.configure(bg=BG)
         self.events=queue.Queue(); self.audio_queue=queue.Queue(maxsize=40); self.active=False; self.model=None; self.tts_lock=threading.Lock()
-        self.cfg={"assistant_name":"Алиса","wake":"алиса","rate":180,"volume":0.9,"voice":0}
+        self.cfg={"assistant_name":"Алиса","wake":"алиса","rate":180,"volume":0.9,"voice":0,"microphone":"По умолчанию"}
         try: self.cfg.update(json.loads(config_path().read_text(encoding="utf-8")))
         except Exception: pass
         self.name=tk.StringVar(value=self.cfg["assistant_name"])
         self.wake=tk.StringVar(value=self.cfg.get("wake", self.cfg["assistant_name"].lower()))
         self.rate=tk.IntVar(value=int(self.cfg["rate"]))
         self.volume=tk.DoubleVar(value=float(self.cfg["volume"]))
-        self.voice_name=tk.StringVar()
+        self.voice_name=tk.StringVar(); self.mic_name=tk.StringVar(value=self.cfg.get("microphone","По умолчанию")); self.input_devices=[]
         self._build_style(); self._build_ui()
         self.root.after(120,self._poll)
         self.root.protocol("WM_DELETE_WINDOW",self.close)
@@ -77,7 +77,7 @@ class VoiceAssistant:
         self.logbox=tk.Text(self.home,bg=PANEL,fg=FG,insertbackground=FG,relief="flat",font=("Segoe UI",10),
                             padx=16,pady=12,wrap="word",height=12)
         self.logbox.pack(fill="both",expand=True)
-        self._log("Приложение готово к запуску. Модель речи встроена в EXE.")
+        self._log("Приложение готово. Команды можно произносить как с именем ассистента, так и без него.")
         self._build_settings()
 
     def _build_settings(self):
@@ -88,18 +88,26 @@ class VoiceAssistant:
         self._field_label(card,"Фраза активации",2)
         tk.Entry(card,textvariable=self.wake,bg=PANEL2,fg=FG,insertbackground=FG,relief="flat",font=("Segoe UI",11)).grid(row=2,column=1,sticky="ew",ipady=9,padx=(18,0))
         self._field_label(card,"Голос Windows",3)
-        self.voice_combo=ttk.Combobox(card,textvariable=self.voice_name,state="readonly")
-        self.voice_combo.grid(row=3,column=1,sticky="ew",padx=(18,0),ipady=4)
-        self._field_label(card,"Скорость речи",4)
+        voice_row=tk.Frame(card,bg=PANEL); voice_row.grid(row=3,column=1,sticky="ew",padx=(18,0))
+        self.voice_combo=ttk.Combobox(voice_row,textvariable=self.voice_name,state="readonly")
+        self.voice_combo.pack(side="left",fill="x",expand=True)
+        ttk.Button(voice_row,text="▶ Проверить",command=self.preview_voice).pack(side="left",padx=(8,0))
+        ttk.Button(card,text="Установить дополнительные голоса Windows",command=self.open_voice_settings).grid(row=4,column=1,sticky="w",padx=(18,0),pady=(4,8))
+        self._field_label(card,"Микрофон",5)
+        mic_row=tk.Frame(card,bg=PANEL); mic_row.grid(row=5,column=1,sticky="ew",padx=(18,0))
+        self.mic_combo=ttk.Combobox(mic_row,textvariable=self.mic_name,state="readonly")
+        self.mic_combo.pack(side="left",fill="x",expand=True)
+        ttk.Button(mic_row,text="↻ Обновить",command=self.refresh_microphones).pack(side="left",padx=(8,0))
+        self._field_label(card,"Скорость речи",6)
         tk.Scale(card,from_=100,to=260,orient="horizontal",variable=self.rate,bg=PANEL,fg=FG,troughcolor=PANEL2,
                  highlightthickness=0,activebackground=ACCENT).grid(row=4,column=1,sticky="ew",padx=(18,0))
-        self._field_label(card,"Громкость речи",5)
+        self._field_label(card,"Громкость речи",7)
         tk.Scale(card,from_=0.1,to=1,resolution=0.05,orient="horizontal",variable=self.volume,bg=PANEL,fg=FG,
-                 troughcolor=PANEL2,highlightthickness=0,activebackground=ACCENT).grid(row=5,column=1,sticky="ew",padx=(18,0))
-        ttk.Button(card,text="Сохранить настройки",command=self.save_settings).grid(row=6,column=1,sticky="w",pady=(18,0))
+                 troughcolor=PANEL2,highlightthickness=0,activebackground=ACCENT).grid(row=7,column=1,sticky="ew",padx=(18,0))
+        ttk.Button(card,text="Сохранить настройки",command=self.save_settings).grid(row=8,column=1,sticky="w",pady=(18,0))
         card.columnconfigure(1,weight=1)
         tk.Label(card,text="Изменения имени и фразы активации применяются сразу после сохранения.",
-                 bg=PANEL,fg=MUTED,font=("Segoe UI",9),wraplength=700).grid(row=7,column=0,columnspan=2,sticky="w",pady=(18,0))
+                 bg=PANEL,fg=MUTED,font=("Segoe UI",9),wraplength=700).grid(row=9,column=0,columnspan=2,sticky="w",pady=(18,0))
 
     def _field_label(self, parent, text, row):
         tk.Label(parent,text=text,bg=PANEL,fg=MUTED,font=("Segoe UI",10)).grid(row=row,column=0,sticky="w",pady=11)
@@ -123,18 +131,42 @@ class VoiceAssistant:
             idx=min(max(0,int(self.cfg.get("voice",0))),max(0,len(names)-1))
             if names: self.voice_name.set(names[idx])
             engine.stop()
+            self.refresh_microphones()
         except Exception as e: self._log("Не удалось получить системные голоса: "+str(e))
 
-    def save_settings(self):
+    def refresh_microphones(self):
+        try:
+            self.input_devices=[]
+            for i,d in enumerate(sd.query_devices()):
+                if int(d.get("max_input_channels",0))>0:
+                    label=f"{d['name']} (устройство {i})"
+                    self.input_devices.append((i,label))
+            labels=["По умолчанию"]+[label for _,label in self.input_devices]
+            self.mic_combo["values"]=labels
+            if self.mic_name.get() not in labels: self.mic_name.set("По умолчанию")
+            self._log(f"Найдено микрофонов: {len(self.input_devices)}")
+        except Exception as e:
+            self._log("Не удалось получить список микрофонов: "+str(e))
+
+    def open_voice_settings(self):
+        try: os.startfile("ms-settings:speech")
+        except Exception: self._log("Откройте Параметры Windows → Время и язык → Речь, чтобы установить дополнительные голоса.")
+
+    def preview_voice(self):
+        self.save_settings(speak=False)
+        self._say("Привет! Так звучит мой выбранный голос.")
+
+    def save_settings(self, speak=True):
         assistant_name=self.name.get().strip() or "Ассистент"
         wake=self.wake.get().strip().lower() or assistant_name.lower()
         self.name.set(assistant_name); self.wake.set(wake)
         voice_idx=next((i for i,v in enumerate(getattr(self,"voice_data",[])) if v[1]==self.voice_name.get()),0)
         self.cfg={"assistant_name":assistant_name,"wake":wake,"rate":self.rate.get(),
-                  "volume":self.volume.get(),"voice":voice_idx}
+                  "volume":self.volume.get(),"voice":voice_idx,"microphone":self.mic_name.get()}
         try:
             config_path().write_text(json.dumps(self.cfg,ensure_ascii=False,indent=2),encoding="utf-8")
-            self._log("Настройки сохранены."); self._say("Хорошо, я запомнила настройки.")
+            self._log("Настройки сохранены.")
+            if speak: self._say("Настройки сохранены.")
         except Exception as e: messagebox.showerror("Ошибка",str(e))
 
     def _set_status(self,text,color):
@@ -165,13 +197,16 @@ class VoiceAssistant:
 
     def _listen(self):
         try:
-            device=sd.query_devices(kind="input"); rate=int(device["default_samplerate"])
+            device_choice=self.mic_name.get()
+            device_index=next((i for i,label in self.input_devices if label==device_choice),None) if device_choice!="По умолчанию" else None
+            device=sd.query_devices(device_index, "input") if device_index is not None else sd.query_devices(kind="input")
+            rate=int(device["default_samplerate"])
             rec=KaldiRecognizer(self.model,rate)
             def callback(indata,frames,time_info,status):
                 if self.active:
                     try:self.audio_queue.put_nowait(bytes(indata))
                     except queue.Full:pass
-            with sd.RawInputStream(samplerate=rate,blocksize=8000,dtype="int16",channels=1,callback=callback):
+            with sd.RawInputStream(device=device_index,samplerate=rate,blocksize=8000,dtype="int16",channels=1,callback=callback):
                 self.events.put(("log","Микрофон подключён."))
                 while self.active:
                     try: data=self.audio_queue.get(timeout=.35)
@@ -200,10 +235,13 @@ class VoiceAssistant:
         threading.Thread(target=worker,daemon=True).start()
 
     def _handle_command(self, phrase):
-        self._log("Вы: "+phrase)
+        self._log("Распознано: "+phrase)
         wake=self.wake.get().strip().lower()
-        if wake and not phrase.startswith(wake): return
-        command=phrase[len(wake):].strip(" ,") if wake else phrase
+        normalized=phrase.lower().strip(" .,!?;:")
+        command=normalized
+        if wake and normalized.startswith(wake):
+            command=normalized[len(wake):].strip(" ,.!?;:")
+        # Команды принимаются и без обращения по имени ассистента.
         if not command:
             self._say("Да, я слушаю."); return
         if command in ("привет","здравствуй","ты тут"):
