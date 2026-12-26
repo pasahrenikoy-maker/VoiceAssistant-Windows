@@ -879,7 +879,7 @@ class VoiceAssistantApp:
                     "additionalProperties": False
                 }
             }
-            context_text = "\\n".join(f"Пользователь: {user_text}\\nКоманда: {command_text}" for user_text, command_text in self.ai_context[-5:])
+            context_text = "\n".join(f"Пользователь: {user_text}\nКоманда: {command_text}" for user_text, command_text in self.ai_context[-5:])
             instructions = (
                 "Ты — модуль понимания русской речи для локального Windows-помощника JARVIS. "
                 "Преобразуй разговорную фразу, ошибки распознавания, вежливые обороты и свободный порядок слов "
@@ -904,7 +904,7 @@ class VoiceAssistantApp:
                 model=self.cfg.get("openai_model", "gpt-6.2-sol"),
                 reasoning={"effort": "low"},
                 instructions=instructions,
-                input=[{"role": "user", "content": (("Недавний контекст:\\n" + context_text + "\\n") if context_text else "") + "Текущая фраза, которую нужно разобрать: " + phrase}],
+                input=[{"role": "user", "content": (("Недавний контекст:\n" + context_text + "\n") if context_text else "") + "Текущая фраза, которую нужно разобрать: " + phrase}],
                 tools=[tool],
                 tool_choice={"type": "function", "name": "normalize_command"},
                 parallel_tool_calls=False,
