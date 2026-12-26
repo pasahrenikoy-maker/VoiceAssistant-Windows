@@ -13,6 +13,8 @@ import webbrowser
 import difflib
 import wave
 import audioop
+import base64
+import ctypes
 from pathlib import Path
 from datetime import datetime
 
@@ -26,6 +28,7 @@ import sounddevice as sd
 from vosk import Model, KaldiRecognizer
 import pyttsx3
 import pyautogui
+from openai import OpenAI
 
 APP_TITLE = "Голосовой помощник"
 MODEL_REL = Path("models") / "vosk-model-small-ru-0.22"
@@ -97,6 +100,47 @@ def normalize(text):
     return re.sub(r"\s+", " ", text.lower().strip(" .,!?;:\t\n"))
 
 
+def dpapi_encrypt_secret(value):
+    """Encrypt a secret for the current Windows user with DPAPI."""
+    if os.name != "nt":
+        raise RuntimeError("Защищённое хранение ключа доступно только в Windows.")
+    class DATA_BLOB(ctypes.Structure):
+        _fields_ = [("cbData", ctypes.c_ulong), ("pbData", ctypes.POINTER(ctypes.c_byte))]
+    raw = value.encode("utf-8")
+    source = ctypes.create_string_buffer(raw)
+    in_blob = DATA_BLOB(len(raw), ctypes.cast(source, ctypes.POINTER(ctypes.c_byte)))
+    out_blob = DATA_BLOB()
+    crypt32 = ctypes.WinDLL("Crypt32.dll")
+    kernel32 = ctypes.WinDLL("Kernel32.dll")
+    if not crypt32.CryptProtectData(ctypes.byref(in_blob), "JARVIS OpenAI API key", None, None, None, 1, ctypes.byref(out_blob)):
+        raise ctypes.WinError()
+    try:
+        encrypted = ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        return base64.urlsafe_b64encode(encrypted).decode("ascii")
+    finally:
+        kernel32.LocalFree(ctypes.cast(out_blob.pbData, ctypes.c_void_p))
+
+
+def dpapi_decrypt_secret(value):
+    """Decrypt a DPAPI-protected secret for the current Windows user."""
+    if os.name != "nt":
+        raise RuntimeError("Расшифровка ключа доступна только в Windows.")
+    class DATA_BLOB(ctypes.Structure):
+        _fields_ = [("cbData", ctypes.c_ulong), ("pbData", ctypes.POINTER(ctypes.c_byte))]
+    raw = base64.urlsafe_b64decode(value.encode("ascii"))
+    source = ctypes.create_string_buffer(raw)
+    in_blob = DATA_BLOB(len(raw), ctypes.cast(source, ctypes.POINTER(ctypes.c_byte)))
+    out_blob = DATA_BLOB()
+    crypt32 = ctypes.WinDLL("Crypt32.dll")
+    kernel32 = ctypes.WinDLL("Kernel32.dll")
+    if not crypt32.CryptUnprotectData(ctypes.byref(in_blob), None, None, None, None, 1, ctypes.byref(out_blob)):
+        raise ctypes.WinError()
+    try:
+        return ctypes.string_at(out_blob.pbData, out_blob.cbData).decode("utf-8")
+    finally:
+        kernel32.LocalFree(ctypes.cast(out_blob.pbData, ctypes.c_void_p))
+
+
 class VoiceAssistantApp:
     def __init__(self):
         ensure_dirs()
@@ -134,11 +178,13 @@ class VoiceAssistantApp:
         self._orb_phase = 0
         self._is_exiting = False
         self.speaking = False
+        self.ai_busy = False
 
         self.cfg = {
             "assistant_name": "JARVIS", "wake": "джарвис", "rate": 165, "volume": 0.9,
             "voice_mode": "Piper: ru_RU-dmitri-medium", "windows_voice_id": "", "piper_voice": "ru_RU-dmitri-medium",
-            "microphone": "По умолчанию", "vpn_profile": "", "games_folder": str(Path.home() / "Games")
+            "microphone": "По умолчанию", "vpn_profile": "", "games_folder": str(Path.home() / "Games"),
+            "openai_model": "gpt-6.2-sol", "openai_api_key_dpapi": ""
         }
         try:
             if CONFIG_FILE.exists():
@@ -159,6 +205,8 @@ class VoiceAssistantApp:
         self.vpn_profile_var = ctk.StringVar(value=self.cfg.get("vpn_profile", ""))
         self.games_folder_var = ctk.StringVar(value=self.cfg.get("games_folder", str(Path.home() / "Games")))
         self.command_var = ctk.StringVar()
+        self.openai_key_var = ctk.StringVar(value="")
+        self.openai_model_var = ctk.StringVar(value=self.cfg.get("openai_model", "gpt-6.2-sol"))
         self.status_var = ctk.StringVar(value="Загружаю речевую модель…")
 
         self._build_layout()
@@ -403,8 +451,22 @@ class VoiceAssistantApp:
         ctk.CTkEntry(games_row, textvariable=self.games_folder_var, height=40, fg_color=PANEL_ALT, border_width=0).pack(side="left", fill="x", expand=True)
         ctk.CTkButton(games_row, text="Обзор", width=90, height=40, command=self._choose_games_folder).pack(side="left", padx=(8, 0))
 
+        ai = ctk.CTkFrame(page, fg_color=PANEL, corner_radius=18)
+        ai.grid(row=3, column=0, columnspan=2, sticky="ew", padx=7, pady=7)
+        ctk.CTkLabel(ai, text="УМНОЕ ПОНИМАНИЕ РЕЧИ · OPENAI", font=ctk.CTkFont(size=10, weight="bold"), text_color=CYAN).pack(anchor="w", padx=20, pady=(15, 5))
+        ctk.CTkLabel(ai, text="GPT-Transcribe распознаёт русскую речь, GPT понимает смысл и переводит просьбу в локальную команду. Аудио отправляется в OpenAI только после сохранения API-ключа.", text_color=MUTED, justify="left", wraplength=760, font=ctk.CTkFont(size=11)).pack(anchor="w", padx=20, pady=(0, 10))
+        ctk.CTkLabel(ai, text="Модель понимания команд", text_color=MUTED, font=ctk.CTkFont(size=11)).pack(anchor="w", padx=20)
+        self.openai_model_option = ctk.CTkOptionMenu(ai, variable=self.openai_model_var, values=["gpt-6.2-sol", "gpt-6-luna", "gpt-6.3-astra"], height=38, fg_color=PANEL_ALT, button_color=ACCENT, button_hover_color=ACCENT_HOVER)
+        self.openai_model_option.pack(fill="x", padx=20, pady=(5, 10))
+        ctk.CTkLabel(ai, text="OpenAI API-ключ (хранится зашифрованным средствами Windows)", text_color=MUTED, font=ctk.CTkFont(size=11)).pack(anchor="w", padx=20)
+        airow = ctk.CTkFrame(ai, fg_color="transparent")
+        airow.pack(fill="x", padx=20, pady=(5, 14))
+        self.openai_key_entry = ctk.CTkEntry(airow, textvariable=self.openai_key_var, height=40, show="•", fg_color=PANEL_ALT, border_width=0, placeholder_text="Вставь API-ключ sk-… (оставь пустым, чтобы не менять сохранённый)")
+        self.openai_key_entry.pack(side="left", fill="x", expand=True)
+        ctk.CTkButton(airow, text="Сохранить и проверить", height=40, command=self._save_openai_settings).pack(side="left", padx=(8, 0))
+
         note = ctk.CTkFrame(page, fg_color=PANEL, corner_radius=18)
-        note.grid(row=3, column=0, columnspan=2, sticky="ew", padx=7, pady=7)
+        note.grid(row=4, column=0, columnspan=2, sticky="ew", padx=7, pady=7)
         ctk.CTkLabel(note, text="ПОДСКАЗКА", font=ctk.CTkFont(size=10, weight="bold"), text_color=CYAN).pack(anchor="w", padx=20, pady=(14, 4))
         ctk.CTkLabel(note, text="Говорите «открой [программа]», «открой чат с @username в Telegram», «напиши [текст]», «включи VPN».\n"
                                "Ассистент озвучивает только успешное открытие приложения фразой «Сделал». Отправка сообщений требует отдельного подтверждения.",
@@ -558,7 +620,8 @@ class VoiceAssistantApp:
             "microphone": self.mic_var.get(),
             "vpn_profile": self.vpn_profile_var.get().strip(),
             "mic_gain": float(self.mic_gain_var.get()),
-            "games_folder": self.games_folder_var.get().strip()
+            "games_folder": self.games_folder_var.get().strip(),
+            "openai_model": self.openai_model_var.get() if hasattr(self, "openai_model_var") else self.cfg.get("openai_model", "gpt-6.2-sol")
         })
         if self.cfg["voice_mode"].startswith("Piper: "):
             self.cfg["piper_voice"] = self.cfg["voice_mode"].split(": ", 1)[1]
@@ -602,6 +665,7 @@ class VoiceAssistantApp:
             input_rate = int(device["default_samplerate"])
             target_rate = 16000
             recognizer = KaldiRecognizer(self.model, target_rate)
+            segment_audio = bytearray()
             try:
                 recognizer.SetWords(True)
                 recognizer.SetPartialWords(True)
@@ -643,11 +707,21 @@ class VoiceAssistantApp:
                     if gain > 1.01:
                         data = audioop.mul(data, 2, gain)
 
+                    segment_audio.extend(data)
+                    # Keep at most 90 seconds of 16 kHz mono PCM per utterance.
+                    max_segment_bytes = target_rate * 2 * 90
+                    if len(segment_audio) > max_segment_bytes:
+                        del segment_audio[:-max_segment_bytes]
                     if recognizer.AcceptWaveform(data):
                         result = json.loads(recognizer.Result())
                         phrase = result.get("text", "").strip()
+                        pcm_audio = bytes(segment_audio)
+                        segment_audio.clear()
                         if phrase:
-                            self.events.put(("recognized", phrase))
+                            if self._get_openai_api_key():
+                                threading.Thread(target=self._transcribe_and_dispatch, args=(pcm_audio, phrase), daemon=True).start()
+                            else:
+                                self.events.put(("recognized", phrase))
         except Exception as exc:
             self.events.put(("log", f"Ошибка микрофона/распознавания: {exc}"))
             self.events.put(("status", "Микрофон недоступен"))
@@ -715,10 +789,179 @@ class VoiceAssistantApp:
             command = self.command_var.get()
             self.command_var.set("")
         if command and command.strip():
-            self._handle_command(command.strip())
+            self._dispatch_phrase(command.strip())
 
-    def _handle_command(self, phrase):
-        self._log("Распознано: " + phrase)
+    def _get_openai_api_key(self):
+        encrypted = self.cfg.get("openai_api_key_dpapi", "")
+        if encrypted:
+            try:
+                return dpapi_decrypt_secret(encrypted)
+            except Exception as exc:
+                self.events.put(("log", f"Не удалось прочитать защищённый API-ключ: {exc}"))
+        return os.getenv("OPENAI_API_KEY", "").strip()
+
+    def _save_openai_settings(self):
+        raw_key = self.openai_key_var.get().strip()
+        if raw_key:
+            try:
+                self.cfg["openai_api_key_dpapi"] = dpapi_encrypt_secret(raw_key)
+                self.openai_key_var.set("")
+            except Exception as exc:
+                messagebox.showerror("OpenAI", f"Не удалось безопасно сохранить ключ: {exc}")
+                return
+        self.cfg["openai_model"] = self.openai_model_var.get()
+        self.save_settings(silent=True)
+        if not self._get_openai_api_key():
+            messagebox.showinfo("OpenAI", "Вставьте API-ключ OpenAI и нажмите эту кнопку ещё раз.")
+            return
+        self._set_status("Проверяю подключение к GPT…", CYAN)
+        threading.Thread(target=self._test_openai_connection, daemon=True).start()
+
+    def _test_openai_connection(self):
+        try:
+            client = OpenAI(api_key=self._get_openai_api_key(), timeout=20.0, max_retries=1)
+            response = client.responses.create(
+                model=self.cfg.get("openai_model", "gpt-6.2-sol"),
+                input="Ответь одним словом: подключено.",
+                max_output_tokens=24
+            )
+            self.events.put(("openai_test", ("success", response.output_text.strip() or "GPT отвечает.")))
+        except Exception as exc:
+            self.events.put(("openai_test", ("error", str(exc))))
+
+    def _dispatch_phrase(self, phrase):
+        phrase = str(phrase).strip()
+        if not phrase:
+            return
+        # Confirmation phrases stay local and bypass the language model.
+        if self.pending_action:
+            self._handle_command(phrase)
+            return
+        if not self._get_openai_api_key():
+            self._handle_command(phrase)
+            return
+        if self.ai_busy:
+            self.events.put(("log", "Предыдущая команда ещё обрабатывается."))
+            return
+        self.ai_busy = True
+        self._set_status("GPT понимает команду…", CYAN)
+        threading.Thread(target=self._ai_dispatch_worker, args=(phrase,), daemon=True).start()
+
+    def _ai_dispatch_worker(self, phrase):
+        try:
+            client = OpenAI(api_key=self._get_openai_api_key(), timeout=25.0, max_retries=1)
+            tool = {
+                "type": "function",
+                "name": "normalize_command",
+                "description": "Преобразуй фразу пользователя в одну каноническую русскую команду для локального обработчика JARVIS. Ничего не выполняй.",
+                "strict": True,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string", "description": "Одна короткая команда в поддерживаемом формате; пустая строка если это не команда."},
+                        "should_execute": {"type": "boolean", "description": "True только если намерение однозначно и команда поддерживается."},
+                        "clarification": {"type": ["string", "null"], "description": "Короткий вопрос по-русски, если намерение неоднозначно или данных недостаточно."},
+                        "confidence": {"type": "number", "description": "Уверенность от 0 до 1."}
+                    },
+                    "required": ["command", "should_execute", "clarification", "confidence"],
+                    "additionalProperties": False
+                }
+            }
+            instructions = (
+                "Ты — модуль понимания русской речи для локального Windows-помощника JARVIS. "
+                "Преобразуй разговорную фразу, ошибки распознавания, вежливые обороты и свободный порядок слов "
+                "в одну короткую команду, которую понимает локальный обработчик. Ты НЕ управляешь компьютером "
+                "и НЕ выполняешь действия. Не создавай PowerShell, CMD, Python, URL или произвольные shell-команды. "
+                "Используй только такие формы: 'открой <программа/сайт>', 'запусти <программа/игра>', "
+                "'найди в интернете <запрос>', 'найди на ютубе <запрос>', 'напиши <точный диктуемый текст>', "
+                "'открой чат с <имя> в Telegram', 'включи VPN', 'выключи VPN', 'статус системы', "
+                "'поставь таймер на N минут/секунд/часов', 'напомни через N минут/секунд/часов <текст>', "
+                "'игровой режим', 'рабочий режим', 'сверни все окна', 'переключи окно', 'сверни окно', "
+                "'разверни окно', 'закрой окно', 'сделай скриншот', 'громче', 'тише', 'пауза', "
+                "'следующий трек', 'предыдущий трек', 'выключи компьютер', 'перезагрузи компьютер', "
+                "'спящий режим', 'заблокируй экран', 'отправь сообщение', 'отмени'. "
+                "Сохраняй дословно текст после 'напиши' и поисковый запрос. Не превращай 'напиши сообщение' "
+                "в отправку: только вставка текста, отправка отдельно подтверждается пользователем. "
+                "Системные действия питания должны быть представлены явно и затем локальное приложение всё равно запросит подтверждение. "
+                "Если пользователь просто разговаривает, задаёт вопрос без поддерживаемого локального действия, "
+                "просит неясное действие или не хватает обязательного параметра — should_execute=false и задай уточнение. "
+                "Не угадывай контакт, имя, программу или длительность. Возвращай только одну команду."
+            )
+            response = client.responses.create(
+                model=self.cfg.get("openai_model", "gpt-6.2-sol"),
+                reasoning={"effort": "low"},
+                instructions=instructions,
+                input=[{"role": "user", "content": "Преобразуй эту фразу в локальную команду JARVIS: " + phrase}],
+                tools=[tool],
+                tool_choice={"type": "function", "name": "normalize_command"},
+                parallel_tool_calls=False,
+                max_output_tokens=220
+            )
+            call = next((item for item in response.output if getattr(item, "type", "") == "function_call" and getattr(item, "name", "") == "normalize_command"), None)
+            if call is None:
+                raise RuntimeError("GPT не вернул структурированную команду.")
+            result = json.loads(call.arguments)
+            confidence = float(result.get("confidence", 0))
+            if not result.get("should_execute") or confidence < 0.68 or not result.get("command", "").strip():
+                clarification = result.get("clarification") or "Уточни, пожалуйста, что именно нужно сделать."
+                self.events.put(("ai_clarification", (phrase, clarification)))
+            else:
+                self.events.put(("ai_command", (phrase, result["command"].strip())))
+        except Exception as exc:
+            self.events.put(("ai_fallback", (phrase, str(exc))))
+        finally:
+            self.ai_busy = False
+
+    def _transcribe_audio_cloud(self, pcm_audio):
+        key = self._get_openai_api_key()
+        if not key:
+            return ""
+        if len(pcm_audio) < 4000:
+            return ""
+        if len(pcm_audio) > 16000 * 2 * 90:
+            raise RuntimeError("Фраза слишком длинная для одного голосового запроса.")
+        temp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+                temp_path = tmp.name
+            with wave.open(temp_path, "wb") as wav_file:
+                wav_file.setnchannels(1)
+                wav_file.setsampwidth(2)
+                wav_file.setframerate(16000)
+                wav_file.writeframes(pcm_audio)
+            client = OpenAI(api_key=key, timeout=40.0, max_retries=1)
+            with open(temp_path, "rb") as audio_file:
+                transcript = client.audio.transcriptions.create(
+                    model="gpt-transcribe",
+                    file=audio_file,
+                    prompt="Русская разговорная речь, команды Windows. Возможные названия: JARVIS, Discord, Telegram, WhatsApp, Steam, YouTube, Google, VPN, Chrome, Edge, Spotify, OBS, Windows.",
+                    extra_body={
+                        "languages": ["ru"],
+                        "keywords": ["Джарвис", "Discord", "Telegram", "WhatsApp", "Steam", "YouTube", "Google", "VPN", "Chrome", "Edge", "Spotify", "OBS", "Windows"]
+                    }
+                )
+            return (getattr(transcript, "text", "") or "").strip()
+        finally:
+            if temp_path:
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
+
+    def _transcribe_and_dispatch(self, pcm_audio, local_text):
+        try:
+            transcript = self._transcribe_audio_cloud(pcm_audio)
+            if transcript:
+                self.events.put(("log", "Облачное распознавание GPT-Transcribe завершено."))
+                self.events.put(("recognized", transcript))
+                return
+        except Exception as exc:
+            self.events.put(("log", f"GPT-Transcribe недоступен, использую офлайн-распознавание: {exc}"))
+        if local_text:
+            self.events.put(("recognized", local_text))
+
+    def _handle_command(self, phrase, display_phrase=None):
+        self._log("Распознано: " + (display_phrase or phrase))
         command = normalize(phrase)
         # Common Russian ASR variants for the wake word and app names.
         command = re.sub(r"\\bджарвис[а-я]*\\b", "джарвис", command)
@@ -1276,7 +1519,29 @@ class VoiceAssistantApp:
                     self._log(data)
                     messagebox.showerror("Ошибка", data)
                 elif kind == "recognized":
-                    self._handle_command(data)
+                    self._dispatch_phrase(data)
+                elif kind == "ai_command":
+                    original, canonical = data
+                    self._handle_command(canonical, display_phrase=original)
+                elif kind == "ai_clarification":
+                    original, clarification = data
+                    self._log("GPT: " + clarification)
+                    self._speak_text(clarification)
+                    self._set_status("Нужно уточнение", CYAN)
+                elif kind == "ai_fallback":
+                    original, error = data
+                    self._log("GPT недоступен, использую обычные команды: " + error)
+                    self._handle_command(original)
+                elif kind == "openai_test":
+                    status, detail = data
+                    if status == "success":
+                        self._set_status("GPT подключён", GREEN)
+                        self._log("OpenAI API подключён: " + detail)
+                        self._speak_text("Подключение к GPT успешно.")
+                    else:
+                        self._set_status("Ошибка OpenAI API", RED)
+                        self._log("Ошибка OpenAI API: " + detail)
+                        messagebox.showerror("OpenAI API", detail)
                 elif kind == "confirmation_timeout":
                     if self.pending_action:
                         self.pending_action = None
