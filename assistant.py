@@ -467,7 +467,7 @@ class VoiceAssistantApp:
         ctk.CTkLabel(ai, text="УМНОЕ ПОНИМАНИЕ РЕЧИ · OPENAI", font=ctk.CTkFont(size=10, weight="bold"), text_color=CYAN).pack(anchor="w", padx=20, pady=(15, 5))
         ctk.CTkLabel(ai, text="GPT-Transcribe распознаёт русскую речь, GPT понимает смысл и переводит просьбу в локальную команду. Аудио отправляется в OpenAI только после сохранения API-ключа.", text_color=MUTED, justify="left", wraplength=760, font=ctk.CTkFont(size=11)).pack(anchor="w", padx=20, pady=(0, 10))
         ctk.CTkLabel(ai, text="Модель понимания команд", text_color=MUTED, font=ctk.CTkFont(size=11)).pack(anchor="w", padx=20)
-        self.openai_model_option = ctk.CTkOptionMenu(ai, variable=self.openai_model_var, values=["gpt-6.2-sol", "gpt-6-luna", "gpt-6.3-astra"], height=38, fg_color=PANEL_ALT, button_color=ACCENT, button_hover_color=ACCENT_HOVER)
+        self.openai_model_option = ctk.CTkOptionMenu(ai, variable=self.openai_model_var, values=["gpt-6.2-sol", "gpt-6.3-astra"], height=38, fg_color=PANEL_ALT, button_color=ACCENT, button_hover_color=ACCENT_HOVER)
         self.openai_model_option.pack(fill="x", padx=20, pady=(5, 10))
         ctk.CTkLabel(ai, text="OpenAI API-ключ (хранится зашифрованным средствами Windows)", text_color=MUTED, font=ctk.CTkFont(size=11)).pack(anchor="w", padx=20)
         airow = ctk.CTkFrame(ai, fg_color="transparent")
