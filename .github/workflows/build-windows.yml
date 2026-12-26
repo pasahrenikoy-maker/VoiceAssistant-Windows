@@ -11,22 +11,23 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install -r requirements.txt
-      - name: Download speech model
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+      - name: Download Russian speech model
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force models | Out-Null
           Invoke-WebRequest https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip -OutFile model.zip
           Expand-Archive model.zip -DestinationPath models
-      - name: Build
-        run: pyinstaller --noconfirm --clean --windowed --name "Голосовой помощник" --collect-all vosk --collect-all sounddevice assistant.py
-      - name: Package
+          Remove-Item model.zip
+      - name: Build standalone single-file EXE
         shell: pwsh
         run: |
-          Copy-Item models dist/"Голосовой помощник"/models -Recurse
-          Compress-Archive -Path dist/"Голосовой помощник" -DestinationPath "Голосовой-помощник-Windows.zip"
-      - uses: actions/upload-artifact@v4
+          pyinstaller --noconfirm --clean --onefile --windowed --name "Голосовой помощник" --add-data "models/vosk-model-small-ru-0.22;models/vosk-model-small-ru-0.22" --collect-all vosk --collect-all sounddevice --hidden-import pyttsx3.drivers.sapi5 assistant.py
+      - name: Upload standalone EXE
+        uses: actions/upload-artifact@v4
         with:
-          name: Голосовой-помощник-Windows
-          path: Голосовой-помощник-Windows.zip
+          name: Голосовой-помощник-EXE
+          path: dist/Голосовой помощник.exe
+          if-no-files-found: error
           retention-days: 30
