@@ -31,7 +31,7 @@ class VoiceAssistant:
     def __init__(self, root):
         self.root=root
         root.title(APP_NAME); root.geometry("940x680"); root.minsize(800,600); root.configure(bg=BG)
-        self.events=queue.Queue(); self.active=False; self.model=None; self.tts_lock=threading.Lock()
+        self.events=queue.Queue(); self.audio_queue=queue.Queue(maxsize=40); self.active=False; self.model=None; self.tts_lock=threading.Lock()
         self.cfg={"assistant_name":"Алиса","wake":"алиса","rate":180,"volume":0.9,"voice":0}
         try: self.cfg.update(json.loads(config_path().read_text(encoding="utf-8")))
         except Exception: pass
@@ -169,14 +169,14 @@ class VoiceAssistant:
             rec=KaldiRecognizer(self.model,rate)
             def callback(indata,frames,time_info,status):
                 if self.active:
-                    try:self.events.put_nowait(("audio",bytes(indata)))
+                    try:self.audio_queue.put_nowait(bytes(indata))
                     except queue.Full:pass
             with sd.RawInputStream(samplerate=rate,blocksize=8000,dtype="int16",channels=1,callback=callback):
                 self.events.put(("log","Микрофон подключён."))
                 while self.active:
-                    try: kind,data=self.events.get(timeout=.35)
+                    try: data=self.audio_queue.get(timeout=.35)
                     except queue.Empty: continue
-                    if kind=="audio" and rec.AcceptWaveform(data):
+                    if rec.AcceptWaveform(data):
                         phrase=json.loads(rec.Result()).get("text","").strip()
                         if phrase:self.events.put(("heard",phrase))
         except Exception as e:
