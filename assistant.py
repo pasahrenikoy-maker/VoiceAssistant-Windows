@@ -112,6 +112,10 @@ def dpapi_encrypt_secret(value):
     out_blob = DATA_BLOB()
     crypt32 = ctypes.WinDLL("Crypt32.dll")
     kernel32 = ctypes.WinDLL("Kernel32.dll")
+    crypt32.CryptProtectData.argtypes = [ctypes.POINTER(DATA_BLOB), ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(DATA_BLOB)]
+    crypt32.CryptProtectData.restype = ctypes.c_int
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
     if not crypt32.CryptProtectData(ctypes.byref(in_blob), "JARVIS OpenAI API key", None, None, None, 1, ctypes.byref(out_blob)):
         raise ctypes.WinError()
     try:
@@ -133,6 +137,10 @@ def dpapi_decrypt_secret(value):
     out_blob = DATA_BLOB()
     crypt32 = ctypes.WinDLL("Crypt32.dll")
     kernel32 = ctypes.WinDLL("Kernel32.dll")
+    crypt32.CryptUnprotectData.argtypes = [ctypes.POINTER(DATA_BLOB), ctypes.POINTER(ctypes.c_wchar_p), ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(DATA_BLOB)]
+    crypt32.CryptUnprotectData.restype = ctypes.c_int
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
     if not crypt32.CryptUnprotectData(ctypes.byref(in_blob), None, None, None, None, 1, ctypes.byref(out_blob)):
         raise ctypes.WinError()
     try:
@@ -179,6 +187,7 @@ class VoiceAssistantApp:
         self._is_exiting = False
         self.speaking = False
         self.ai_busy = False
+        self.openai_backoff_until = 0.0
 
         self.cfg = {
             "assistant_name": "JARVIS", "wake": "джарвис", "rate": 165, "volume": 0.9,
@@ -825,8 +834,10 @@ class VoiceAssistantApp:
                 input="Ответь одним словом: подключено.",
                 max_output_tokens=24
             )
+            self.openai_backoff_until = 0.0
             self.events.put(("openai_test", ("success", response.output_text.strip() or "GPT отвечает.")))
         except Exception as exc:
+            self.openai_backoff_until = time.time() + 60
             self.events.put(("openai_test", ("error", str(exc))))
 
     def _dispatch_phrase(self, phrase):
@@ -837,7 +848,7 @@ class VoiceAssistantApp:
         if self.pending_action:
             self._handle_command(phrase)
             return
-        if not self._get_openai_api_key():
+        if not self._get_openai_api_key() or time.time() < self.openai_backoff_until:
             self._handle_command(phrase)
             return
         if self.ai_busy:
@@ -908,6 +919,7 @@ class VoiceAssistantApp:
             else:
                 self.events.put(("ai_command", (phrase, result["command"].strip())))
         except Exception as exc:
+            self.openai_backoff_until = time.time() + 45
             self.events.put(("ai_fallback", (phrase, str(exc))))
         finally:
             self.ai_busy = False
@@ -956,6 +968,7 @@ class VoiceAssistantApp:
                 self.events.put(("recognized", transcript))
                 return
         except Exception as exc:
+            self.openai_backoff_until = time.time() + 45
             self.events.put(("log", f"GPT-Transcribe недоступен, использую офлайн-распознавание: {exc}"))
         if local_text:
             self.events.put(("recognized", local_text))
