@@ -476,8 +476,12 @@ class VoiceAssistantApp:
         ctk.CTkLabel(ai, text="API-ключ (хранится зашифрованным средствами Windows)", text_color=MUTED, font=ctk.CTkFont(size=11)).pack(anchor="w", padx=20)
         airow = ctk.CTkFrame(ai, fg_color="transparent")
         airow.pack(fill="x", padx=20, pady=(5, 14))
-        self.openai_key_entry = ctk.CTkEntry(airow, textvariable=self.openai_key_var, height=40, show="•", fg_color=PANEL_ALT, border_width=0, placeholder_text="Вставь API-ключ sk-… (оставь пустым, чтобы не менять сохранённый)")
+        self.openai_key_entry = ctk.CTkEntry(airow, textvariable=self.openai_key_var, height=40, show="•", fg_color=PANEL_ALT, border_width=0, placeholder_text="Вставь API-ключ (можно кнопкой справа)")
         self.openai_key_entry.pack(side="left", fill="x", expand=True)
+        self.openai_key_entry.bind("<Control-v>", self._paste_api_key_from_clipboard)
+        self.openai_key_entry.bind("<Control-V>", self._paste_api_key_from_clipboard)
+        self.openai_key_entry.bind("<Shift-Insert>", self._paste_api_key_from_clipboard)
+        ctk.CTkButton(airow, text="Вставить", width=82, height=40, command=self._paste_api_key_from_clipboard).pack(side="left", padx=(8, 0))
         ctk.CTkButton(airow, text="Сохранить и проверить", height=40, command=self._save_openai_settings).pack(side="left", padx=(8, 0))
 
         note = ctk.CTkFrame(page, fg_color=PANEL, corner_radius=18)
@@ -814,6 +818,22 @@ class VoiceAssistantApp:
         if base_url:
             options["base_url"] = base_url.rstrip("/") + "/"
         return OpenAI(**options)
+
+    def _paste_api_key_from_clipboard(self, event=None):
+        """Paste API key using Tk's clipboard API; return break for keyboard bindings."""
+        try:
+            value = self.root.clipboard_get().strip()
+            if not value:
+                raise ValueError("Буфер обмена пуст.")
+            value = re.sub(r"\\s+", "", value)
+            self.openai_key_var.set(value)
+            self.openai_key_entry.focus_set()
+            self.openai_key_entry.icursor("end")
+            self._set_status("API-ключ вставлен. Нажмите «Сохранить и проверить».", GREEN)
+        except Exception as exc:
+            messagebox.showwarning("Вставка API-ключа", f"Буфер обмена пуст или недоступен. Скопируйте ключ на сайте ещё раз и нажмите «Вставить».\\n\\nПодробности: {exc}")
+        if event is not None:
+            return "break"
 
     def _get_openai_api_key(self):
         encrypted = self.cfg.get("openai_api_key_dpapi", "")
