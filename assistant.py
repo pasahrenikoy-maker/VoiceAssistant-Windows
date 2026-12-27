@@ -195,7 +195,7 @@ class VoiceAssistantApp:
             "assistant_name": "JARVIS", "wake": "джарвис", "rate": 165, "volume": 0.9,
             "voice_mode": "Piper: ru_RU-dmitri-medium", "windows_voice_id": "", "piper_voice": "ru_RU-dmitri-medium",
             "microphone": "По умолчанию", "vpn_profile": "", "games_folder": str(Path.home() / "Games"),
-            "openai_model": "gpt-6.2-sol", "openai_api_key_dpapi": ""
+            "openai_model": "gpt-6.3-astra", "openai_base_url": "", "openai_api_key_dpapi": ""
         }
         try:
             if CONFIG_FILE.exists():
@@ -217,7 +217,8 @@ class VoiceAssistantApp:
         self.games_folder_var = ctk.StringVar(value=self.cfg.get("games_folder", str(Path.home() / "Games")))
         self.command_var = ctk.StringVar()
         self.openai_key_var = ctk.StringVar(value="")
-        self.openai_model_var = ctk.StringVar(value=self.cfg.get("openai_model", "gpt-6.2-sol"))
+        self.openai_model_var = ctk.StringVar(value=self.cfg.get("openai_model", "gpt-6.3-astra"))
+        self.openai_base_url_var = ctk.StringVar(value=self.cfg.get("openai_base_url", ""))
         self.status_var = ctk.StringVar(value="Загружаю речевую модель…")
 
         self._build_layout()
@@ -464,12 +465,15 @@ class VoiceAssistantApp:
 
         ai = ctk.CTkFrame(page, fg_color=PANEL, corner_radius=18)
         ai.grid(row=3, column=0, columnspan=2, sticky="ew", padx=7, pady=7)
-        ctk.CTkLabel(ai, text="УМНОЕ ПОНИМАНИЕ РЕЧИ · OPENAI", font=ctk.CTkFont(size=10, weight="bold"), text_color=CYAN).pack(anchor="w", padx=20, pady=(15, 5))
-        ctk.CTkLabel(ai, text="GPT-Transcribe распознаёт русскую речь, GPT понимает смысл и переводит просьбу в локальную команду. Аудио отправляется в OpenAI только после сохранения API-ключа.", text_color=MUTED, justify="left", wraplength=760, font=ctk.CTkFont(size=11)).pack(anchor="w", padx=20, pady=(0, 10))
+        ctk.CTkLabel(ai, text="УМНОЕ ПОНИМАНИЕ РЕЧИ · OPENAI-СОВМЕСТИМЫЙ API", font=ctk.CTkFont(size=10, weight="bold"), text_color=CYAN).pack(anchor="w", padx=20, pady=(15, 5))
+        ctk.CTkLabel(ai, text="Нейросеть понимает свободные фразы и переводит их в безопасные команды Windows. Можно использовать OpenAI или совместимый сторонний API. Для стороннего сервера голос распознаётся локально через Vosk.", text_color=MUTED, justify="left", wraplength=760, font=ctk.CTkFont(size=11)).pack(anchor="w", padx=20, pady=(0, 10))
+        ctk.CTkLabel(ai, text="Адрес API (оставь пустым для OpenAI)", text_color=MUTED, font=ctk.CTkFont(size=11)).pack(anchor="w", padx=20)
+        self.openai_base_url_entry = ctk.CTkEntry(ai, textvariable=self.openai_base_url_var, height=38, fg_color=PANEL_ALT, border_width=0, placeholder_text="https://s2api.top/v1")
+        self.openai_base_url_entry.pack(fill="x", padx=20, pady=(5, 10))
         ctk.CTkLabel(ai, text="Модель понимания команд", text_color=MUTED, font=ctk.CTkFont(size=11)).pack(anchor="w", padx=20)
         self.openai_model_option = ctk.CTkOptionMenu(ai, variable=self.openai_model_var, values=["gpt-6.2-sol", "gpt-6.3-astra"], height=38, fg_color=PANEL_ALT, button_color=ACCENT, button_hover_color=ACCENT_HOVER)
         self.openai_model_option.pack(fill="x", padx=20, pady=(5, 10))
-        ctk.CTkLabel(ai, text="OpenAI API-ключ (хранится зашифрованным средствами Windows)", text_color=MUTED, font=ctk.CTkFont(size=11)).pack(anchor="w", padx=20)
+        ctk.CTkLabel(ai, text="API-ключ (хранится зашифрованным средствами Windows)", text_color=MUTED, font=ctk.CTkFont(size=11)).pack(anchor="w", padx=20)
         airow = ctk.CTkFrame(ai, fg_color="transparent")
         airow.pack(fill="x", padx=20, pady=(5, 14))
         self.openai_key_entry = ctk.CTkEntry(airow, textvariable=self.openai_key_var, height=40, show="•", fg_color=PANEL_ALT, border_width=0, placeholder_text="Вставь API-ключ sk-… (оставь пустым, чтобы не менять сохранённый)")
@@ -632,7 +636,8 @@ class VoiceAssistantApp:
             "vpn_profile": self.vpn_profile_var.get().strip(),
             "mic_gain": float(self.mic_gain_var.get()),
             "games_folder": self.games_folder_var.get().strip(),
-            "openai_model": self.openai_model_var.get() if hasattr(self, "openai_model_var") else self.cfg.get("openai_model", "gpt-6.2-sol")
+            "openai_model": self.openai_model_var.get() if hasattr(self, "openai_model_var") else self.cfg.get("openai_model", "gpt-6.3-astra"),
+            "openai_base_url": self.openai_base_url_var.get().strip().rstrip("/") if hasattr(self, "openai_base_url_var") else self.cfg.get("openai_base_url", "")
         })
         if self.cfg["voice_mode"].startswith("Piper: "):
             self.cfg["piper_voice"] = self.cfg["voice_mode"].split(": ", 1)[1]
@@ -802,6 +807,14 @@ class VoiceAssistantApp:
         if command and command.strip():
             self._dispatch_phrase(command.strip())
 
+    def _openai_client(self, timeout=25.0):
+        """Create an OpenAI-SDK client for OpenAI or an OpenAI-compatible provider."""
+        options = {"api_key": self._get_openai_api_key(), "timeout": timeout, "max_retries": 1}
+        base_url = (self.cfg.get("openai_base_url") or "").strip()
+        if base_url:
+            options["base_url"] = base_url.rstrip("/") + "/"
+        return OpenAI(**options)
+
     def _get_openai_api_key(self):
         encrypted = self.cfg.get("openai_api_key_dpapi", "")
         if encrypted:
@@ -821,23 +834,24 @@ class VoiceAssistantApp:
                 messagebox.showerror("OpenAI", f"Не удалось безопасно сохранить ключ: {exc}")
                 return
         self.cfg["openai_model"] = self.openai_model_var.get()
+        self.cfg["openai_base_url"] = self.openai_base_url_var.get().strip().rstrip("/")
         self.save_settings(silent=True)
         if not self._get_openai_api_key():
             messagebox.showinfo("OpenAI", "Вставьте API-ключ OpenAI и нажмите эту кнопку ещё раз.")
             return
-        self._set_status("Проверяю подключение к GPT…", CYAN)
+        self._set_status("Проверяю подключение к нейросети…", CYAN)
         threading.Thread(target=self._test_openai_connection, daemon=True).start()
 
     def _test_openai_connection(self):
         try:
-            client = OpenAI(api_key=self._get_openai_api_key(), timeout=20.0, max_retries=1)
-            response = client.responses.create(
-                model=self.cfg.get("openai_model", "gpt-6.2-sol"),
-                input="Ответь одним словом: подключено.",
-                max_output_tokens=24
+            client = self._openai_client(timeout=20.0)
+            response = client.chat.completions.create(
+                model=self.cfg.get("openai_model", "gpt-6.3-astra"),
+                messages=[{"role": "user", "content": "Ответь одним словом: подключено."}],
+                max_tokens=24
             )
             self.openai_backoff_until = 0.0
-            self.events.put(("openai_test", ("success", response.output_text.strip() or "GPT отвечает.")))
+            self.events.put(("openai_test", ("success", (response.choices[0].message.content or "").strip() or "Нейросеть отвечает.")))
         except Exception as exc:
             self.openai_backoff_until = time.time() + 60
             self.events.put(("openai_test", ("error", str(exc))))
@@ -863,9 +877,10 @@ class VoiceAssistantApp:
 
     def _ai_dispatch_worker(self, phrase):
         try:
-            client = OpenAI(api_key=self._get_openai_api_key(), timeout=25.0, max_retries=1)
+            client = self._openai_client(timeout=25.0)
             tool = {
                 "type": "function",
+                "function": {
                 "name": "normalize_command",
                 "description": "Преобразуй фразу пользователя в одну каноническую русскую команду для локального обработчика JARVIS. Ничего не выполняй.",
                 "strict": True,
@@ -879,6 +894,7 @@ class VoiceAssistantApp:
                     },
                     "required": ["command", "should_execute", "clarification", "confidence"],
                     "additionalProperties": False
+                }
                 }
             }
             context_text = "\n".join(f"Пользователь: {user_text}\nКоманда: {command_text}" for user_text, command_text in self.ai_context[-5:])
@@ -927,20 +943,22 @@ class VoiceAssistantApp:
                 "не заставляй пользователя повторять фразу в специальном формате. "
                 "Возвращай одну команду и честную оценку уверенности."
             )
-            response = client.responses.create(
-                model=self.cfg.get("openai_model", "gpt-6.2-sol"),
-                reasoning={"effort": "low"},
-                instructions=instructions,
-                input=[{"role": "user", "content": (("Недавний контекст:\n" + context_text + "\n") if context_text else "") + "Текущая фраза, которую нужно разобрать: " + phrase}],
+            response = client.chat.completions.create(
+                model=self.cfg.get("openai_model", "gpt-6.3-astra"),
+                messages=[
+                    {"role": "system", "content": instructions},
+                    {"role": "user", "content": (("Недавний контекст:\\n" + context_text + "\\n") if context_text else "") + "Текущая фраза, которую нужно разобрать: " + phrase}
+                ],
                 tools=[tool],
-                tool_choice={"type": "function", "name": "normalize_command"},
+                tool_choice={"type": "function", "function": {"name": "normalize_command"}},
                 parallel_tool_calls=False,
-                max_output_tokens=220
+                max_tokens=220
             )
-            call = next((item for item in response.output if getattr(item, "type", "") == "function_call" and getattr(item, "name", "") == "normalize_command"), None)
+            message = response.choices[0].message
+            call = next((item for item in (message.tool_calls or []) if item.function.name == "normalize_command"), None)
             if call is None:
-                raise RuntimeError("GPT не вернул структурированную команду.")
-            result = json.loads(call.arguments)
+                raise RuntimeError("Нейросеть не вернула структурированную команду.")
+            result = json.loads(call.function.arguments)
             confidence = float(result.get("confidence", 0))
             if not result.get("should_execute") or confidence < 0.68 or not result.get("command", "").strip():
                 clarification = result.get("clarification") or "Уточни, пожалуйста, что именно нужно сделать."
@@ -961,6 +979,10 @@ class VoiceAssistantApp:
 
     def _transcribe_audio_cloud(self, pcm_audio):
         key = self._get_openai_api_key()
+        # Third-party compatible endpoints may not implement audio transcription.
+        # Use the local Vosk transcript there and send the recognized text to the model.
+        if (self.cfg.get("openai_base_url") or "").strip():
+            return ""
         if not key:
             return ""
         if len(pcm_audio) < 4000:
